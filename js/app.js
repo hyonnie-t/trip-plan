@@ -1,0 +1,438 @@
+/* 노을 여행 수첩 — 서버 없음. 이 기기 localStorage 하나에 전부 저장. */
+'use strict';
+const KEY = 'trip-plan:v1';
+const WISH_URL = 'https://hyonnie-t.github.io/wish_list/';
+const SLOTS = ['오전', '점심', '오후', '저녁', '밤'];
+const KINDS = [
+  { id: '마사지', emo: '💆' }, { id: '맛집', emo: '🍜' }, { id: '카페', emo: '☕' },
+  { id: '숙소안', emo: '🏨', label: '숙소 안' }, { id: '쇼핑', emo: '🛍' },
+];
+const kindOf = (id) => KINDS.find((k) => k.id === id) || { id, emo: '📍' };
+const kindLabel = (id) => kindOf(id).label || kindOf(id).id;
+const DOW = ['일', '월', '화', '수', '목', '금', '토'];
+
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const safeUrl = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '');
+const uid = (p) => p + Math.random().toString(36).slice(2, 8);
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+/* ---------- 저장 ---------- */
+let S;
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) { const d = JSON.parse(raw); if (d && d.app === 'trip-plan') return normalize(d); }
+  } catch (e) { console.warn('저장된 값을 못 읽음', e); }
+  return normalize(clone(window.TRIP_SEED));
+}
+function normalize(d) {
+  d.places = Array.isArray(d.places) ? d.places : [];
+  d.todos = Array.isArray(d.todos) ? d.todos : [];
+  d.days = d.days && typeof d.days === 'object' ? d.days : {};
+  const ids = new Set(d.places.map((p) => p.id)); // 다른 기기에서 지운 장소가 일정 칸에 남지 않게
+  for (const day of Object.values(d.days)) for (const sl of Object.values((day && day.slots) || {})) if (sl && Array.isArray(sl.places)) sl.places = sl.places.filter((x) => ids.has(x));
+  for (const date of tripDates(d.trip)) {
+    const day = (d.days[date] = d.days[date] || {});
+    day.slots = day.slots || {};
+    for (const s of SLOTS) {
+      const sl = (day.slots[s] = day.slots[s] || {});
+      sl.memo = sl.memo || '';
+      sl.places = Array.isArray(sl.places) ? sl.places : [];
+    }
+  }
+  d.wish = d.wish || null;
+  return d;
+}
+function saveLocal() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); }
+  catch (e) { toast('저장 공간이 모자라요. 위시 사본을 지워 보세요.'); }
+}
+function save() {
+  S.updatedAt = new Date().toISOString();
+  saveLocal();
+  TripSync.changed(S); // 같이 쓰기를 켰으면 바뀐 조각만 보냄
+}
+function startSync() {
+  TripSync.start(() => S, (merge) => {
+    const was = JSON.stringify({ ...S, updatedAt: 0 });
+    S = normalize(merge(S));
+    if (JSON.stringify({ ...S, updatedAt: 0 }) === was) return; // 바뀐 게 없으면 다시 그리지 않음(쓰던 글·포커스 유지)
+    saveLocal(); render();
+  }, renderSyncDot, () => dlg.open);
+}
+function renderSyncDot() {
+  const st = TripSync.state();
+  const el = $('#syncDot');
+  if (!el) return;
+  el.hidden = st.status === 'off';
+  el.textContent = { ok: '☁️', busy: '⏳', error: '⚠️' }[st.status] || '';
+  el.title = el.ariaLabel = st.status === 'error' ? st.msg : st.status === 'busy' ? '맞추는 중' : '같이 쓰기 연결됨';
+  const box = $('#syncMsg');
+  if (box) box.textContent = syncLine();
+}
+function syncLine() {
+  const st = TripSync.state();
+  const n = TripSync.pending();
+  if (st.status === 'error') return st.msg;
+  if (st.status === 'busy') return '맞추는 중…';
+  return `연결됨${st.at ? ` · 마지막으로 맞춤 ${st.at.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}` : ''}${n ? ` · 아직 못 보낸 변경 ${n}` : ''}`;
+}
+
+/* ---------- 날짜 ---------- */
+function tripDates(trip) {
+  const out = [];
+  const d = new Date(trip.시작 + 'T00:00:00');
+  const end = new Date(trip.끝 + 'T00:00:00');
+  while (d <= end && out.length < 60) { out.push(ymd(d)); d.setDate(d.getDate() + 1); }
+  return out;
+}
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const md = (s) => { const d = new Date(s + 'T00:00:00'); return `${d.getMonth() + 1}월 ${d.getDate()}일`; };
+const dow = (s) => DOW[new Date(s + 'T00:00:00').getDay()];
+function dday() {
+  const today = new Date(ymd(new Date()) + 'T00:00:00');
+  const start = new Date(S.trip.시작 + 'T00:00:00');
+  const end = new Date(S.trip.끝 + 'T00:00:00');
+  const n = Math.round((start - today) / 864e5);
+  if (n > 0) return `D-${n}`;
+  if (today <= end) return '여행 중';
+  return '다녀옴';
+}
+const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) && !isNaN(new Date(s + 'T00:00:00'));
+const nights = () => (isDate(S.trip.체크인) && isDate(S.trip.체크아웃) ? Math.max(0, Math.round((new Date(S.trip.체크아웃) - new Date(S.trip.체크인)) / 864e5)) : 0);
+
+/* ---------- 같은 기준은 한 함수로 ---------- */
+const placeById = (id) => S.places.find((p) => p.id === id);
+const needsBooking = (p) => p.예약 === '필요' || p.예약 === '권장';
+const isChosen = (p) => p.골라둠 || usedDates(p.id).length > 0; // 골라 뒀거나 일정에 넣은 곳
+const srcKey = (s) => (s.주소 || s.이름 || '').trim().toLowerCase();
+const distinctSources = (p) => new Set((p.출처 || []).filter((s) => s && srcKey(s)).map(srcKey)).size; // 같은 주소 두 줄은 한 곳
+const isVerified = (p) => (p.검증 ? p.검증 === '2곳 이상' : distinctSources(p) >= 2);
+const bookingLeft = () => S.places.filter((p) => isChosen(p) && needsBooking(p) && !p.예약완료);
+const usedDates = (id) => tripDates(S.trip).map((d) => [d, S.days[d]]).filter(([, day]) => SLOTS.some((s) => day.slots[s].places.includes(id))).map(([d]) => d);
+function todoCount() { return bookingLeft().length + S.todos.filter((t) => !t.done).length; }
+
+/* ---------- 화면 ---------- */
+let tab = 'days';
+let filter = '전체';
+function render() {
+  $('#kicker').textContent = dday();
+  $('#title').textContent = S.trip.제목;
+  $('#sub').textContent = `${md(S.trip.시작)}(${dow(S.trip.시작)}) ~ ${md(S.trip.끝)}(${dow(S.trip.끝)}) · ${S.trip.숙소}${nights() ? ` ${nights()}박` : ''}`;
+  $('#todoCount').textContent = todoCount() || '';
+  document.querySelectorAll('.tabs button').forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
+  const main = $('#main');
+  main.innerHTML = { days: viewDays, places: viewPlaces, todo: viewTodo, shop: viewShop, set: viewSet }[tab]();
+  reveal(main);
+}
+
+function nextBox() {
+  const left = bookingLeft();
+  const todos = S.todos.filter((t) => !t.done).slice(0, 3);
+  const picked = S.places.filter((p) => p.골라둠).length;
+  const items = [];
+  if (!picked) items.push('📍 장소 탭에서 마음에 드는 곳에 ⭐를 눌러 골라 두기');
+  for (const p of left.slice(0, 3)) items.push(`📞 ${esc(p.이름)} 예약하기`);
+  for (const t of todos) items.push(esc(t.text));
+  if (!items.length) items.push('다 정했어요! 이제 즐기기만 하면 돼요 🌅');
+  return `<div class="next"><b>지금 무엇부터</b><ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul></div>`;
+}
+
+function viewDays() {
+  const fl = S.trip.항공 || [];
+  return nextBox() + `<div class="days">${tripDates(S.trip).map((date, i) => {
+    const day = S.days[date];
+    const tags = [];
+    if (date === S.trip.체크인) tags.push('<span class="tag in">🔑 체크인</span>');
+    if (date === S.trip.체크아웃) tags.push('<span class="tag out">🧳 체크아웃</span>');
+    for (const f of fl.filter((f) => f.날짜 === date)) tags.push(`<span class="tag fly">✈️ ${esc(f.시각)} ${esc(f.설명)}</span>`);
+    return `<section class="day reveal" style="--d:${i * 0.05}s" aria-label="${md(date)}">
+      <div class="day-head"><span class="day-date">${md(date)}</span><span class="day-dow">${dow(date)}요일 · ${i + 1}일째</span>${tags.join('')}</div>
+      <div class="slots">${SLOTS.map((s) => {
+        const sl = day.slots[s];
+        const chips = sl.places.map(placeById).filter(Boolean).map((p) =>
+          `<button type="button" class="chip" data-goto="${esc(p.id)}">${kindOf(p.종류).emo} ${esc(p.이름)}${needsBooking(p) ? (p.예약완료 ? ' ✔️' : ' 📞') : ''}</button>`).join('');
+        return `<div class="slot"><span class="slot-name">${s}</span><div class="slot-body">
+          <p class="slot-memo${sl.memo ? '' : ' empty'}">${sl.memo ? esc(sl.memo) : '비어 있음'}</p>${chips ? `<div class="chips">${chips}</div>` : ''}</div>
+          <button type="button" class="slot-edit" data-slot="${date}|${s}" aria-label="${md(date)} ${s} 고치기">✏️</button></div>`;
+      }).join('')}</div></section>`;
+  }).join('')}</div>`;
+}
+
+function viewPlaces() {
+  const list = S.places.filter((p) => filter === '전체' || (filter === '골라둠' ? p.골라둠 : p.종류 === filter));
+  const chip = (id, label) => `<button type="button" class="chip" data-filter="${id}" aria-pressed="${filter === id}">${label} <small>${id === '전체' ? S.places.length : id === '골라둠' ? S.places.filter((p) => p.골라둠).length : S.places.filter((p) => p.종류 === id).length}</small></button>`;
+  return `<p class="lead">광고 글은 빼고, 서로 다른 출처 2곳 이상이 좋다고 한 곳을 모았어요. ⭐로 골라 두면 일정에 넣을 때 위에 떠요.</p>
+    <div class="filters">${chip('전체', '전체')}${chip('골라둠', '⭐ 골라 둠')}${KINDS.map((k) => chip(k.id, `${k.emo} ${kindLabel(k.id)}`)).join('')}</div>
+    <div class="row" style="margin-bottom:var(--space-3)"><button type="button" class="btn main" id="addPlace">＋ 장소 더하기</button></div>
+    ${list.length ? `<div class="cards">${list.map(card).join('')}</div>` : `<div class="empty"><img src="icons/icon-192.png" alt=""><p>여기에 맞는 장소가 아직 없어요.</p></div>`}`;
+}
+function card(p, i) {
+  const src = (p.출처 || []).filter((s) => s && (s.주소 || s.이름));
+  const verified = isVerified(p);
+  const used = usedDates(p.id);
+  const facts = [['어디', p.대략위치], ['운영', p.운영], ['가격대', p.가격대], ['주의', p.주의]].filter(([, v]) => v);
+  return `<article class="card reveal" id="p-${esc(p.id)}" style="--d:${Math.min(i, 8) * 0.05}s">
+    <div class="card-head"><span class="kind k-${esc(p.종류)}" aria-hidden="true">${kindOf(p.종류).emo}</span>
+      <div style="min-width:0"><h3>${esc(p.이름)}</h3>${p.한줄 ? `<p class="one-line">${esc(p.한줄)}</p>` : ''}</div>
+      <button type="button" class="star" data-star="${esc(p.id)}" aria-pressed="${!!p.골라둠}" aria-label="${p.골라둠 ? '골라 둔 것 풀기' : '골라 두기'}">${p.골라둠 ? '⭐' : '☆'}</button></div>
+    <div class="meta"><span class="tag">${esc(kindLabel(p.종류))}</span>
+      ${verified ? `<span class="tag done">출처 2곳 이상 확인</span>` : `<span class="tag one">검증 덜 됨 · 더 확인</span>`}
+      ${needsBooking(p) ? `<span class="tag ${p.예약완료 ? 'done' : 'book'}">${p.예약완료 ? '예약 끝' : `예약 ${esc(p.예약)}`}</span>` : p.예약 === '확인 필요' ? '<span class="tag">예약 확인 필요</span>' : ''}
+      ${used.length ? `<span class="tag in">📅 ${used.map(md).join(', ')}</span>` : ''}</div>
+    ${facts.length ? `<p class="facts">${facts.map(([k, v]) => `<span><b>${k}</b> ${esc(v)}</span>`).join('')}</p>` : ''}
+    ${src.length ? `<details class="src"><summary>출처 ${src.length}곳 보기</summary><ol>${src.map((s) => {
+      const u = safeUrl(s.주소);
+      return `<li>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(s.이름 || u)}</a>` : esc(s.이름)}${s.메모 ? ` — ${esc(s.메모)}` : ''}</li>`;
+    }).join('')}</ol></details>` : ''}
+    <div class="card-foot">${needsBooking(p) ? `<label class="check"><input type="checkbox" data-booked="${esc(p.id)}" ${p.예약완료 ? 'checked' : ''}> 예약했어요</label>` : ''}
+      <button type="button" class="btn small" data-edit="${esc(p.id)}">고치기</button></div>
+  </article>`;
+}
+
+function viewTodo() {
+  const left = S.places.filter((p) => isChosen(p) && needsBooking(p));
+  const notPicked = S.places.filter((p) => !isChosen(p) && needsBooking(p) && !p.예약완료).length;
+  return `<h2>📞 예약할 곳</h2><p class="lead">⭐ 골라 뒀거나 일정에 넣은 장소 중 예약이 필요하거나 권장되는 곳이에요.${notPicked ? ` 골라 두지 않은 예약 필요 장소 ${notPicked}곳은 장소 탭에 있어요.` : ''}</p>
+    ${left.length ? `<ul class="todo">${left.map((p) => `<li class="${p.예약완료 ? 'is-done' : ''}"><label class="check"><input type="checkbox" data-booked="${esc(p.id)}" ${p.예약완료 ? 'checked' : ''}><span class="sr">예약했어요</span></label>
+      <span class="todo-text">${kindOf(p.종류).emo} ${esc(p.이름)} <small>예약 ${esc(p.예약)}${p.주의 ? ' · ' + esc(p.주의) : ''}</small></span>
+      <button type="button" class="btn small" data-goto="${esc(p.id)}">보기</button></li>`).join('')}</ul>`
+      : '<p class="empty">아직 골라 둔 예약 장소가 없어요.</p>'}
+    <h2>📝 꼭 정할 것</h2>
+    <ul class="todo">${S.todos.map((t) => `<li class="${t.done ? 'is-done' : ''}"><label class="check"><input type="checkbox" data-todo="${esc(t.id)}" ${t.done ? 'checked' : ''}><span class="sr">끝냄</span></label>
+      <span class="todo-text">${esc(t.text)}${t.note ? `<small>${esc(t.note)}</small>` : ''}</span>
+      <button type="button" class="btn small" data-deltodo="${esc(t.id)}" aria-label="${esc(t.text)} 지우기">지우기</button></li>`).join('')}</ul>
+    <form class="row" id="todoForm" style="margin-top:var(--space-3)"><label class="field" style="flex:1"><span class="hint">새로 정할 것</span><input name="t" required maxlength="80" placeholder="예: 공항 가는 차 정하기"></label><button class="btn main" style="align-self:flex-end">더하기</button></form>`;
+}
+
+function viewShop() {
+  const w = S.wish;
+  let body = '';
+  if (w && w.lists && w.lists.length) {
+    const list = w.lists.find((l) => l.id === w.listId) || w.lists[0];
+    const items = w.items.filter((x) => x.목록 === list.id);
+    const left = items.filter((x) => !x.산것 && !x.필요없음);
+    body = `<div class="panel"><div class="row"><label class="field" style="flex:1"><span>위시 목록</span><select id="wishList">${w.lists.map((l) => `<option value="${esc(l.id)}" ${l.id === list.id ? 'selected' : ''}>${esc(l.이름)} (${w.items.filter((x) => x.목록 === l.id).length})</option>`).join('')}</select></label></div>
+      <p class="hint">${esc(new Date(w.at).toLocaleString('ko-KR'))} 백업 기준 · 읽기만 해요. 고치기·산 것 표시는 위시리스트에서.</p>
+      <p><b>남은 것 ${left.length}개</b> / 전체 ${items.length}개</p>
+      <ul class="wish-list">${items.map((x) => `<li class="${x.산것 || x.필요없음 ? 'bought' : ''}">${esc(x.이름)}<small>${x.산것 ? '산 것' : x.필요없음 ? '안 사기로' : esc(x.우선순위 || '')}</small></li>`).join('') || '<li>이 목록은 비어 있어요.</li>'}</ul></div>`;
+  }
+  return `<p class="lead">살 것은 <b>위시리스트 앱이 원본</b>이에요. 여기서는 열어 보기와 미리 보기만 해요.</p>
+    <div class="row" style="margin-bottom:var(--space-3)"><a class="btn main" href="${WISH_URL}" target="_blank" rel="noopener">🛍 위시리스트 열기</a>
+    <button type="button" class="btn" data-pick="wishFile">📄 위시 백업 파일로 미리 보기</button><input type="file" id="wishFile" accept="application/json,.json" hidden>
+    ${w ? '<button type="button" class="btn danger small" id="wishClear">미리 보기 지우기</button>' : ''}</div>
+    ${body || '<div class="empty"><img src="icons/icon-192.png" alt=""><p>위시리스트 설정 → «JSON으로 내보내기»로 받은 파일을 넣으면<br>여기서 남은 살 것을 볼 수 있어요.</p></div>'}`;
+}
+
+function viewSet() {
+  return `<h2>✈️ 여행 정보</h2><div class="panel"><form id="tripForm" style="display:grid;gap:var(--space-3)">
+      <label class="field">여행 이름<input name="제목" value="${esc(S.trip.제목)}" maxlength="40" required></label>
+      <div class="row"><label class="field" style="flex:1">첫날<input type="date" name="시작" value="${esc(S.trip.시작)}" required></label><label class="field" style="flex:1">마지막 날<input type="date" name="끝" value="${esc(S.trip.끝)}" required></label></div>
+      <label class="field">숙소<input name="숙소" value="${esc(S.trip.숙소)}" maxlength="40"></label>
+      <div class="row"><label class="field" style="flex:1">체크인<input type="date" name="체크인" value="${esc(S.trip.체크인)}"></label><label class="field" style="flex:1">체크아웃<input type="date" name="체크아웃" value="${esc(S.trip.체크아웃)}"></label></div>
+      <button class="btn main">여행 정보 저장</button></form></div>
+    <h2>🤝 둘이 같이 쓰기</h2><div class="panel">${TripSync.on()
+      ? `<p class="lead">구글 시트에 같이 저장하고 있어요. 30초마다, 앱으로 돌아올 때마다 상대가 고친 걸 받아요. 같은 칸을 둘이 동시에 고치면 나중에 저장한 쪽이 남아요.</p>
+        <p id="syncMsg" role="status">${esc(syncLine())}</p>
+        <div class="row"><button type="button" class="btn main" id="syncNow">🔄 지금 맞추기</button><button type="button" class="btn danger small" id="syncOff">이 기기 연결 끊기</button></div>`
+      : TripSync.hasApi()
+        ? `<p class="lead">둘이 같은 비밀번호를 넣으면 같은 일정을 같이 보고 고쳐요. 처음 연결하면 이 기기 내용이 시트에 있는 일정으로 바뀌어요(시트가 비어 있으면 이 기기 내용을 올려요). 이 기기에서 따로 고친 게 있으면 먼저 아래 «내보내기»로 받아 두세요.</p>
+          <form id="syncForm" style="display:grid;gap:var(--space-2)"><label class="field">비밀번호<input name="pw" type="password" autocomplete="current-password" required></label>
+          <label class="field">내 이름 <span class="hint">누가 고쳤는지 시트에 남아요(빈칸 가능)</span><input name="by" maxlength="20" value="${esc(TripSync.by())}"></label>
+          <button class="btn main">연결하기</button><p id="syncMsg" role="status" class="hint"></p></form>`
+        : '<p class="lead">같이 쓰기 주소가 아직 없어요. 지금은 이 기기에만 저장해요.</p>'}</div>
+    <h2>📦 파일로 주고받기</h2><div class="panel"><p class="lead">백업용이에요. «가져오기»를 하면 지금 내용이 그 파일로 바뀌어요${TripSync.on() ? '(같이 쓰는 중이면 상대 화면도 바뀌어요)' : ''}.</p>
+      <div class="row"><button type="button" class="btn main" id="exp">📤 내보내기</button><button type="button" class="btn" data-pick="impFile">📥 가져오기</button><input type="file" id="impFile" accept="application/json,.json" hidden></div>
+      <p class="hint">마지막 저장: ${S.updatedAt ? esc(new Date(S.updatedAt).toLocaleString('ko-KR')) : '아직 없음'}</p></div>
+    ${TripSync.on() ? '' : `<h2>🧹 처음으로</h2><div class="panel"><p class="lead">고친 일정·장소를 모두 지우고 처음 본으로 돌려요.</p><button type="button" class="btn danger" id="reset">처음 본으로</button></div>`}`;
+}
+
+/* ---------- 대화상자 ---------- */
+const dlg = $('#dlg');
+function openDialog(html, onSubmit) {
+  const f = $('#dlgForm');
+  f.innerHTML = html + `<div class="row" style="justify-content:flex-end"><button type="button" class="btn" value="cancel" data-close>닫기</button><button class="btn main" value="ok">저장</button></div>`;
+  const h = f.querySelector('h3'); if (h) h.id = 'dlgTitle';
+  f.onsubmit = (e) => { e.preventDefault(); if (onSubmit(new FormData(f), f) !== false) dlg.close(); };
+  f.querySelector('[data-close]').onclick = () => dlg.close();
+  dlg.showModal();
+}
+function editSlot(date, slot) {
+  const sl = S.days[date].slots[slot];
+  const sorted = [...S.places].sort((a, b) => (b.골라둠 ? 1 : 0) - (a.골라둠 ? 1 : 0) || KINDS.findIndex((k) => k.id === a.종류) - KINDS.findIndex((k) => k.id === b.종류));
+  openDialog(`<h3>${md(date)} ${slot}</h3>
+    <label class="field">메모 (대략 계획)<textarea name="memo" maxlength="300">${esc(sl.memo)}</textarea></label>
+    <div class="field"><span>장소 넣기 <span class="hint">⭐ 골라 둔 곳이 위에 있어요</span></span><div class="pick">${sorted.map((p) =>
+      `<label><input type="checkbox" name="pl" value="${esc(p.id)}" ${sl.places.includes(p.id) ? 'checked' : ''}> ${p.골라둠 ? '⭐' : ''}${kindOf(p.종류).emo} ${esc(p.이름)}</label>`).join('') || '<p class="hint">장소 탭에서 먼저 장소를 더해 주세요.</p>'}</div></div>`,
+  (fd) => { sl.memo = String(fd.get('memo') || '').trim(); sl.places = fd.getAll('pl').map(String); save(); render(); toast(`${md(date)} ${slot} 저장했어요`); });
+}
+function editPlace(id) {
+  const p = id ? placeById(id) : { id: uid('my-'), 종류: filter in { 전체: 1, 골라둠: 1 } ? '맛집' : filter, 이름: '', 한줄: '', 대략위치: '', 운영: '', 예약: '확인 필요', 예약완료: false, 가격대: '', 주의: '', 출처: [], 골라둠: true };
+  const src = [...(p.출처 || []), {}, {}].slice(0, Math.max(3, (p.출처 || []).length + 1));
+  openDialog(`<h3>${id ? '장소 고치기' : '장소 더하기'}</h3>
+    <label class="field">종류<select name="종류">${KINDS.map((k) => `<option value="${k.id}" ${p.종류 === k.id ? 'selected' : ''}>${k.emo} ${kindLabel(k.id)}</option>`).join('')}</select></label>
+    <label class="field">이름<input name="이름" value="${esc(p.이름)}" required maxlength="60"></label>
+    <label class="field">한 줄<input name="한줄" value="${esc(p.한줄)}" maxlength="60"></label>
+    <label class="field">어디<input name="대략위치" value="${esc(p.대략위치)}" maxlength="60"></label>
+    <div class="row"><label class="field" style="flex:1">운영 시간<input name="운영" value="${esc(p.운영)}" maxlength="60"></label><label class="field" style="flex:1">가격대<input name="가격대" value="${esc(p.가격대)}" maxlength="40"></label></div>
+    <label class="field">예약<select name="예약">${['필요', '권장', '불필요', '확인 필요'].map((v) => `<option ${p.예약 === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label class="field">주의<input name="주의" value="${esc(p.주의)}" maxlength="80"></label>
+    <div class="field"><span>출처 <span class="hint">광고·협찬 글은 빼고, 서로 다른 곳 2곳 이상</span></span>${src.map((s, i) =>
+      `<div class="row"><input name="sn${i}" value="${esc(s.이름 || '')}" placeholder="어디(블로그·구글 리뷰)" style="flex:1;min-width:120px" aria-label="출처 ${i + 1} 이름"><input name="su${i}" value="${esc(s.주소 || '')}" placeholder="https://" style="flex:2;min-width:160px" aria-label="출처 ${i + 1} 주소" inputmode="url"></div>`).join('')}</div>
+    ${id ? `<button type="button" class="btn danger" id="delPlace">이 장소 지우기</button>` : ''}`,
+  (fd) => {
+    for (const k of ['종류', '이름', '한줄', '대략위치', '운영', '가격대', '예약', '주의']) p[k] = String(fd.get(k) || '').trim();
+    const old = p.출처 || [];
+    p.출처 = src.map((_, i) => {
+      const 이름 = String(fd.get('sn' + i) || '').trim(); const 주소 = String(fd.get('su' + i) || '').trim();
+      const keep = old.find((o) => o.주소 === 주소 && o.이름 === 이름);
+      return 이름 || 주소 ? { 이름, 주소, 메모: keep ? keep.메모 || '' : '' } : null;
+    }).filter(Boolean);
+    const sig = (list) => JSON.stringify(list.map((s) => [s.이름, s.주소]));
+    if (sig(old) !== sig(p.출처)) delete p.검증; // 출처를 바꿨을 때만 조사 판단을 버리고 개수로 다시 판단
+    if (!id) S.places.push(p);
+    save(); render(); toast(id ? '고쳤어요' : '장소를 더했어요');
+  });
+  const del = $('#delPlace');
+  if (del) del.onclick = () => { dlg.close(); removePlace(p.id); };
+}
+function removePlace(id) {
+  const p = placeById(id);
+  const at = S.places.findIndex((x) => x.id === id);
+  const spots = []; // 이 장소가 들어 있던 [날짜, 칸, 자리] — 되돌릴 때 지운 것만 다시 넣어 상대 변경을 지우지 않게
+  for (const [d, day] of Object.entries(S.days)) for (const s of SLOTS) { const i = day.slots[s].places.indexOf(id); if (i >= 0) spots.push([d, s, i]); }
+  S.places = S.places.filter((x) => x.id !== id);
+  for (const day of Object.values(S.days)) for (const s of SLOTS) day.slots[s].places = day.slots[s].places.filter((x) => x !== id);
+  save(); render();
+  toast(`«${p ? p.이름 : ''}» 지웠어요`, () => {
+    if (!p || placeById(p.id)) return;
+    S.places.splice(Math.min(at, S.places.length), 0, p);
+    for (const [d, s, i] of spots) { const sl = S.days[d] && S.days[d].slots[s]; if (sl && !sl.places.includes(p.id)) sl.places.splice(Math.min(i, sl.places.length), 0, p.id); }
+    save(); render();
+  });
+}
+
+/* ---------- 파일 ---------- */
+function download(name, obj) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], { type: 'application/json' }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+async function readJson(file) { return JSON.parse(await file.text()); }
+async function importTrip(file) {
+  let d;
+  try { d = await readJson(file); } catch { return toast('파일을 못 읽었어요'); }
+  if (!d || d.app !== 'trip-plan') return toast(d && d.app === 'japan_shopping' ? '위시리스트 파일이에요. «살 것» 탭에 넣어 주세요.' : '이 앱의 파일이 아니에요');
+  if (!d.trip || !isDate(d.trip.시작) || !isDate(d.trip.끝) || d.trip.끝 < d.trip.시작) return toast('여행 날짜가 없는 파일이에요');
+  const before = clone(S);
+  if (!d.wish) d.wish = S.wish; // 상대 파일에 위시 사본이 없으면 내 것을 남김
+  S = normalize(d); save(); render();
+  toast('가져왔어요', () => { S = before; save(); render(); });
+}
+async function importWish(file) {
+  let d;
+  try { d = await readJson(file); } catch { return toast('파일을 못 읽었어요'); }
+  if (!d || d.app !== 'japan_shopping') return toast(d && d.app === 'trip-plan' ? '여행 수첩 파일이에요. ⚙️ 가져오기에 넣어 주세요.' : '위시리스트 백업 파일이 아니에요');
+  const lists = ((d.설정 && d.설정.목록들) || []).map((l) => ({ id: String(l.id), 이름: String(l.이름 || l.id) }));
+  if (!lists.length) return toast('목록이 없는 파일이에요');
+  const ids = new Set(lists.map((l) => l.id));
+  const items = (d.상품 || []).filter((x) => !x.deleted).map((x) => ({
+    이름: String(x.이름_한글 || x.이름_일본어 || '이름 없음'),
+    목록: ids.has(String(x.목록)) ? String(x.목록) : lists[0].id,
+    우선순위: String(x.우선순위 || ''), 산것: !!(x.구입 && x.구입.완료), 필요없음: !!x.필요없음,
+  }));
+  const prevId = S.wish && S.wish.listId;
+  S.wish = { at: d.exportedAt || new Date().toISOString(), lists, items, listId: ids.has(prevId) ? prevId : lists[0].id };
+  save(); render(); toast(`살 것 ${items.length}개를 읽었어요`);
+}
+
+/* ---------- 알림 ---------- */
+let toastTimer;
+function toast(msg, undo) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button">되돌리기</button>' : ''}`;
+  if (undo) t.querySelector('button').onclick = () => { undo(); t.classList.remove('show'); };
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), undo ? 8000 : 2200);
+}
+
+/* ---------- 움직임 ---------- */
+let io;
+function reveal(root) {
+  const els = root.querySelectorAll('.reveal');
+  if (!('IntersectionObserver' in window)) { els.forEach((e) => e.classList.add('show')); return; }
+  io = io || new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('show'); io.unobserve(e.target); } }), { rootMargin: '0px 0px -40px' });
+  els.forEach((e) => io.observe(e));
+}
+const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+addEventListener('scroll', () => {
+  if (reduce.matches) return;
+  const y = Math.min(scrollY, 300);
+  $('.cover-img').style.transform = `translateY(${y * 0.3}px)`;
+}, { passive: true });
+
+/* ---------- 이벤트 ---------- */
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('button, [data-goto]');
+  if (!t) return;
+  if (t.dataset.tab) { tab = t.dataset.tab; render(); scrollTo({ top: 0 }); $('#main').focus({ preventScroll: true }); return; }
+  if (t.id === 'refresh') { location.reload(); return; }
+  if (t.dataset.pick) { const inp = document.getElementById(t.dataset.pick); inp.value = ''; inp.click(); return; }
+  if (t.dataset.slot) { const [d, s] = t.dataset.slot.split('|'); editSlot(d, s); return; }
+  if (t.dataset.goto) { tab = 'places'; filter = '전체'; render(); const el = document.getElementById('p-' + t.dataset.goto); if (el) { el.classList.add('show'); el.scrollIntoView({ block: 'center' }); } return; }
+  if (t.dataset.filter) { filter = t.dataset.filter; render(); return; }
+  if (t.dataset.star) { const p = placeById(t.dataset.star); p.골라둠 = !p.골라둠; save(); render(); return; }
+  if (t.dataset.edit) { editPlace(t.dataset.edit); return; }
+  if (t.id === 'addPlace') { editPlace(null); return; }
+  if (t.dataset.deltodo) {
+    const at = S.todos.findIndex((x) => x.id === t.dataset.deltodo); const item = S.todos[at];
+    S.todos = S.todos.filter((x) => x.id !== t.dataset.deltodo); save(); render();
+    toast(`«${item ? item.text : ''}» 지웠어요`, () => { if (item && !S.todos.some((x) => x.id === item.id)) { S.todos.splice(Math.min(at, S.todos.length), 0, item); save(); render(); } }); return;
+  }
+  if (t.id === 'syncNow') { TripSync.sync(() => S); return; }
+  if (t.id === 'syncOff') { TripSync.disconnect(); render(); toast('이 기기 연결을 끊었어요. 내용은 이 기기에 남아요'); return; }
+  if (t.id === 'exp') { download(`여행수첩-${ymd(new Date())}.json`, S); toast('파일을 받았어요. 상대에게 보내 주세요'); return; }
+  if (t.id === 'wishClear') { const before = S.wish; S.wish = null; save(); render(); toast('미리 보기를 지웠어요', () => { S.wish = before; save(); render(); }); return; }
+  if (t.id === 'reset') {
+    const before = clone(S); S = normalize(clone(window.TRIP_SEED)); save(); render();
+    toast('처음 추천본으로 돌렸어요', () => { S = before; save(); render(); });
+  }
+});
+document.addEventListener('change', (e) => {
+  const t = e.target;
+  if (t.dataset.booked) { placeById(t.dataset.booked).예약완료 = t.checked; save(); render(); return; }
+  if (t.dataset.todo) { const x = S.todos.find((y) => y.id === t.dataset.todo); x.done = t.checked; save(); render(); return; }
+  if (t.id === 'wishList') { S.wish.listId = t.value; save(); render(); return; }
+  if (t.id === 'wishFile' && t.files[0]) { importWish(t.files[0]); return; }
+  if (t.id === 'impFile' && t.files[0]) { importTrip(t.files[0]); }
+});
+document.addEventListener('submit', (e) => {
+  if (e.target.id === 'todoForm') {
+    e.preventDefault(); const v = new FormData(e.target).get('t').trim();
+    if (v) { S.todos.push({ id: uid('t'), text: v, done: false }); save(); render(); }
+  }
+  if (e.target.id === 'syncForm') {
+    e.preventDefault(); const fd = new FormData(e.target);
+    const msg = $('#syncMsg'); msg.textContent = '연결하는 중…';
+    TripSync.connect(String(fd.get('pw')), String(fd.get('by') || '').trim(), () => S)
+      .then((way) => { startSync(); render(); toast(way === 'down' ? '같이 쓰기를 켰어요. 시트 일정을 받았어요' : '같이 쓰기를 켰어요. 이 기기 일정을 시트에 올렸어요'); })
+      .catch((err) => { msg.textContent = err.message === '비밀번호가 맞지 않아요' ? err.message : '연결이 안 돼요: ' + err.message; });
+    return;
+  }
+  if (e.target.id === 'tripForm') {
+    e.preventDefault(); const fd = new FormData(e.target);
+    const next = { ...S.trip }; for (const k of ['제목', '시작', '끝', '숙소', '체크인', '체크아웃']) next[k] = String(fd.get(k) || '').trim();
+    if (next.끝 < next.시작) return toast('마지막 날이 첫날보다 빨라요');
+    if ((next.체크인 && (next.체크인 < next.시작 || next.체크인 > next.끝)) || (next.체크아웃 && (next.체크아웃 < next.시작 || next.체크아웃 > next.끝))) return toast('체크인·아웃은 여행 날짜 안이어야 해요');
+    if (next.체크인 && next.체크아웃 && next.체크아웃 < next.체크인) return toast('체크아웃이 체크인보다 빨라요');
+    if (tripDates(next).length >= 60) return toast('여행은 60일까지만 돼요');
+    S.trip = next; S = normalize(S); save(); render(); toast('여행 정보를 저장했어요');
+  }
+});
+
+S = load();
+render();
+startSync();
