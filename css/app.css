@@ -96,7 +96,7 @@ h2 { font-size: 20px; margin: var(--space-4) 0 var(--space-2); }
 .card-head > div { flex: 1; }
 .kind { flex: 0 0 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-size: 22px; background: var(--sea-wash); }
 .kind.k-마사지 { background: #f3dcf0; } .kind.k-맛집 { background: #fde0c8; } .kind.k-카페 { background: #ecdccb; }
-.kind.k-숙소안 { background: var(--sea-wash); } .kind.k-쇼핑 { background: #fbe7a6; }
+.kind.k-숙소안 { background: var(--sea-wash); } .kind.k-쇼핑 { background: #fbe7a6; } .kind.k-볼거리 { background: var(--ok-wash); }
 .card h3 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
 .card .one-line { margin: 2px 0 0; color: var(--muted); }
 .meta { display: flex; flex-wrap: wrap; gap: var(--space-1); }
@@ -148,6 +148,8 @@ label.field { display: grid; gap: var(--space-1); font-weight: 700; font-size: 1
 label.field input, label.field select, label.field textarea { min-height: 40px; border: 2px solid var(--line); border-radius: 12px; padding: var(--space-2); background: #fff; font-weight: 400; font-size: 16px; }
 label.field textarea { min-height: 80px; resize: vertical; }
 .hint { font-size: 13px; color: var(--muted); font-weight: 400; }
+.form-err { margin: 0; color: var(--bad); font-size: 14px; font-weight: 700; }
+.form-err:empty { display: none; }
 .pick { display: grid; gap: var(--space-1); max-height: 50vh; overflow: auto; }
 .pick label { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-1) var(--space-2); border-radius: 12px; background: var(--paper); min-height: 40px; cursor: pointer; }
 .pick input { width: 20px; height: 20px; accent-color: var(--sea); }
