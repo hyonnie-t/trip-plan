@@ -279,22 +279,23 @@ const VIEW_KEY = 'trip-plan:wish-view'; // 지금 보는 위시 목록(이 기�
 let wishMsg = ''; // 마지막 가져오기 결과(이 기기 화면에만)
 function viewShop() {
   const w = S.wish, link = WishLink.read();
+  const can = canEditWish();
   let body = '';
   if (w && w.lists && w.lists.length) {
-    const list = w.lists.find((l) => l.id === localStorage.getItem(VIEW_KEY)) || w.lists[0];
+    const list = wishList();
     const items = w.items.filter((x) => x.목록 === list.id);
     const gone = (x) => x.산것 || x.필요없음;
     const left = items.filter((x) => !gone(x));
     const row = (x) => {
-      const u = safeUrl(x.링크), sub = [x.브랜드, x.값, x.산것 ? '산 것' : x.필요없음 ? '안 사기로' : x.우선순위].filter(Boolean).join(' · ');
-      return `<li class="${gone(x) ? 'bought' : ''}">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(x.이름)}</a>` : esc(x.이름)}<small>${esc(sub)}</small></li>`;
+      const u = safeUrl(x.링크), sub = [x.브랜드, x.값, x.어디, x.산것 ? '산 것' : x.필요없음 ? '안 사기로' : x.우선순위].filter(Boolean).join(' · ');
+      return `<li class="${gone(x) ? 'bought' : ''}">${can ? `<label class="wish-buy"><input type="checkbox" data-wbuy="${esc(x.id)}" ${x.산것 ? 'checked' : ''}><span class="sr">${esc(x.이름)} 샀어요</span></label>` : ''}<span class="wish-name">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(x.이름)}</a>` : esc(x.이름)}<small>${esc(sub)}</small></span>${can ? `<button type="button" class="btn small" data-wedit="${esc(x.id)}" aria-label="${esc(x.이름)} 고치기">고치기</button>` : ''}</li>`;
     };
     body = `<div class="panel">${w.lists.length > 1
       ? `<label class="field"><span>위시 목록</span><select id="wishList">${w.lists.map((l) => `<option value="${esc(l.id)}" ${l.id === list.id ? 'selected' : ''}>${esc(l.이름)} (${w.items.filter((x) => x.목록 === l.id).length})</option>`).join('')}</select></label>`
       : `<h2 style="margin-top:0">${esc(list.이름)}</h2>`}
-      <p><b>남은 것 ${left.length}개</b> / 전체 ${items.length}개</p>
-      <ul class="wish-list">${[...left, ...items.filter(gone)].map(row).join('') || '<li>이 목록엔 아직 담은 게 없어요. 위시리스트에서 이 목록에 담으면 여기에도 보여요.</li>'}</ul>
-      <p class="hint">${esc(new Date(w.at).toLocaleString('ko-KR'))}에 바뀐 내용까지예요. 고치기·산 것 표시는 위시리스트에서 해요.</p></div>`;
+      <p><b>남은 것 ${left.length}개</b> / 전체 ${items.length}개</p>${can ? '<button type="button" class="btn main" id="wishAdd">＋ 살 것 담기</button>' : ''}
+      <ul class="wish-list">${[...left, ...items.filter(gone)].map(row).join('') || '<li>이 목록엔 아직 담은 게 없어요.</li>'}</ul>
+      <p class="hint">${esc(new Date(w.at).toLocaleString('ko-KR'))}에 바뀐 내용까지예요. ${can ? '여기서 고치면 위시리스트에도 저장돼요.' : '고치기는 위시리스트를 연동한 기기에서 해요.'}</p></div>`;
   }
   const manage = link
     ? `<div class="row wish-tools"><button type="button" class="btn" id="wishNow">🔄 지금 가져오기</button><button type="button" class="btn" id="wishPick">목록 고르기</button><button type="button" class="btn danger" id="wishOff">연동 끊기</button></div>
@@ -305,7 +306,7 @@ function viewShop() {
       <label class="field">위시리스트 비밀번호<input name="pw" type="password" autocomplete="off" required></label>
       <button class="btn main">연동하기</button><p id="wishMsg" role="status" class="hint">${esc(wishMsg)}</p></form>
       <div class="row"><button type="button" class="btn small" data-pick="wishFile">📄 백업 파일로 넣기</button><input type="file" id="wishFile" accept="application/json,.json" hidden>${w ? '<button type="button" class="btn danger small" id="wishClear">보이는 목록 지우기</button>' : ''}</div></details>`;
-  return `<p class="lead">살 것은 <b>위시리스트 앱이 원본</b>이에요. 여기서는 보기만 해요.</p>
+  return `<p class="lead">살 것은 <b>위시리스트 앱</b>과 이어져 있어요. 사진·메모 같은 자세한 칸은 위시리스트에서 고쳐요.</p>
     <div class="row" style="margin-bottom:var(--space-3)"><a class="btn main" href="${WISH_URL}" target="_blank" rel="noopener">🛍 위시리스트 열기</a></div>
     ${body}${manage}`;
 }
@@ -323,7 +324,7 @@ async function refreshWish(manual) {
   if (wishBusy) { if (manual) say('가져오는 중이에요…'); return; }
   // 다른 기기가 연동해 넣은 목록은 저절로 덮지 않는다(서로 번갈아 바꾸지 않게)
   if (S.wish && S.wish.src !== link.src) { say('다른 기기에서 넣은 목록을 보고 있어요. 이 기기 것으로 바꾸려면 «목록 고르기»를 누르세요.'); return; }
-  if ((!manual && S.wish && (!navigator.onLine || Date.now() - (link.checked || 0) < 5 * 60000))) return; // 목록이 비어 있으면 5분을 기다리지 않음
+  if ((!manual && S.wish && S.wish.v === WishLink.V && (!navigator.onLine || Date.now() - (link.checked || 0) < 5 * 60000))) return; // 목록이 비어 있으면 5분을 기다리지 않음
   wishBusy = true; say('가져오는 중…');
   try {
     const data = await WishLink.pull(link.url, link.key);
@@ -335,6 +336,126 @@ async function refreshWish(manual) {
     if (setWish(w) && tab === 'shop') render();
   } catch (e) { say(e.message); } finally { wishBusy = false; }
 }
+/* ---------- 살 것 고치기(위시리스트 시트에 바로 씀) ---------- */
+const PRIOS = ['꼭 살 것', '있으면 살 것', '가격 보고 결정', '나중에 살 것']; // 위시리스트와 같은 말
+const NOT_BOUGHT = { 완료: false, 가격: null, 개수: null, 산곳: '', 날짜: '' };
+// 빈칸은 null, 숫자로 못 읽으면 NaN(창에서 알리고 저장하지 않음)
+const toNum = (v) => { const s = String(v ?? '').replace(/[,\s₩￦¥원]/g, ''); return s === '' ? null : /^\d+(\.\d+)?$/.test(s) ? +s : NaN; };
+const BAD_NUM = '값은 숫자로만 적어 주세요(예: 12500).';
+const wishPending = new Set(); // 저장 중인 상품(두 번 눌러 되돌리기가 꼬이지 않게)
+// 이 기기에서 연동했고, 보고 있는 목록도 이 연동이 넣은 것일 때만 고칠 수 있음(상대 기기는 보기만)
+const canEditWish = () => { const l = WishLink.read(); return !!(l && S.wish && S.wish.src === l.src && S.wish.v === WishLink.V); };
+const wishItem = (id) => S.wish && S.wish.items.find((x) => x.id === id);
+const wishList = () => S.wish.lists.find((l) => l.id === localStorage.getItem(VIEW_KEY)) || S.wish.lists[0];
+
+// 시트의 지금 줄을 새로 받아 change가 돌려준 칸만 바꿔 올린다. 그래서 안 건드린 칸(메모·사진 등)과 그새 위시에서 고친 칸이 남는다
+// 돌려주는 값: 바꾸기 전 칸들(되돌리기용)
+async function wishSave(id, change, { fresh = null, revive = false } = {}) {
+  const link = WishLink.read();
+  if (!canEditWish()) throw new Error('이 기기에서 연동해야 고칠 수 있어요');
+  if (!navigator.onLine) throw new Error('인터넷이 안 돼서 저장하지 못했어요. 연결되면 다시 눌러 주세요');
+  if (wishPending.has(id)) throw new Error('이 상품을 저장하는 중이에요. 잠시만 기다려 주세요');
+  wishPending.add(id);
+  while (wishBusy) await new Promise((r) => setTimeout(r, 150));
+  wishBusy = true;
+  try {
+    const raw = await WishLink.raw(link.url, link.key);
+    const cur = raw.products.find((p) => String(p.id) === id);
+    if ((!cur && !fresh) || (cur && cur.deleted && !revive)) throw new Error('위시리스트에서 지워진 상품이에요. «지금 가져오기»를 눌러 주세요');
+    const base = cur || fresh, patch = change(base);
+    const before = Object.fromEntries(Object.keys(patch).map((k) => [k, base[k]]));
+    const next = { ...base, ...patch, updatedAt: Math.max(Date.now(), (base.updatedAt || 0) + 1) };
+    await WishLink.put(link.url, link.key, next);
+    // 그 몇 초 사이 위시리스트가 같은 줄을 올렸으면 시트가 이쪽 것을 버린다. 다시 읽어 확인
+    const seen = (await WishLink.raw(link.url, link.key, Math.max(0, (raw.now || 0) - 60000))).products.find((p) => String(p.id) === id);
+    if (!seen || seen.updatedAt !== next.updatedAt) throw new Error('같은 때 위시리스트에서도 고쳐서 저장되지 않았어요. 한 번 더 눌러 주세요');
+    const now = WishLink.read();
+    if (now && now.src === link.src && S.wish && S.wish.src === link.src) {
+      const data = WishLink.convert((raw.settings || {}).목록들, [...raw.products.filter((p) => p !== cur), next]);
+      const order = new Map(S.wish.items.map((x, i) => [x.id, i])); // 고친 것이 맨 뒤로 가지 않게 자리 유지
+      data.items.sort((a, b) => (order.get(a.id) ?? 1e6) - (order.get(b.id) ?? 1e6));
+      setWish(WishLink.pickOnly(data, now.picks || [], now.src));
+      WishLink.write({ ...now, checked: Date.now() });
+    }
+    return before;
+  } finally { wishBusy = false; wishPending.delete(id); }
+}
+const wishRender = () => { if (tab === 'shop') render(); };
+function wishUndo(id, patch) {
+  toast('되돌리는 중…');
+  wishSave(id, () => patch, { revive: true }).then(() => { wishRender(); toast('되돌렸어요'); }, (e) => { wishRender(); toast(e.message); });
+}
+// 창 안에서 저장: 되면 닫고, 안 되면 쓴 내용을 둔 채 이유를 보임
+function wishSubmit(id, change, done, opt) {
+  const f = $('#dlgForm'), err = $('#wishErr'), btns = f.querySelectorAll('button:not([data-close])');
+  if (f.dataset.saving) return false;
+  const stamp = String(Date.now()); f.dataset.saving = stamp; btns.forEach((b) => { b.disabled = true; }); err.textContent = ''; $('#wishWait').textContent = '위시리스트에 저장하는 중…';
+  wishSave(id, change, opt).then((before) => {
+    if (f.dataset.saving === stamp) { delete f.dataset.saving; if (dlg.open && err.isConnected) dlg.close(); }
+    wishRender(); toast(done, () => wishUndo(id, (opt && opt.undo) || before));
+  }, (e) => {
+    if (f.dataset.saving === stamp) delete f.dataset.saving;
+    if (dlg.open && err.isConnected) { btns.forEach((b) => { b.disabled = false; }); $('#wishWait').textContent = ''; err.textContent = e.message; } else toast(e.message);
+  });
+  return false;
+}
+const WISH_FOOT = '<p class="hint" id="wishWait" role="status"></p><p class="form-err" id="wishErr" role="alert"></p>';
+function openWishDialog(html, onSubmit) { delete $('#dlgForm').dataset.saving; openDialog(html + WISH_FOOT, onSubmit); }
+
+function editWish(id) {
+  if (!canEditWish()) return;
+  const list = wishList(), x = id ? wishItem(id) : { 이름: '', 우선순위: '있으면 살 것' };
+  if (!x) return;
+  const yen = (S.wish.lists.find((l) => l.id === (id ? x.목록 : list.id)) || {}).엔;
+  const newId = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); // 다시 눌러도 하나만 담기게 창마다 하나
+  const first = { 이름: x.이름, 브랜드: x.브랜드 || '', 값: String(toNum(x.값) ?? ''), 어디: x.어디 || '', 링크: x.링크 || '', 우선순위: PRIOS.includes(x.우선순위) ? x.우선순위 : '있으면 살 것', 안사: x.필요없음 ? 'on' : '' };
+  openWishDialog(`<h3>${id ? '✏️ 살 것 고치기' : `🛍 «${esc(list.이름)}»에 담기`}</h3>
+    <label class="field">이름<input name="이름" value="${esc(first.이름)}" required maxlength="80"></label>
+    ${yen ? '<p class="hint">엔화 값은 세금·판매처 칸이 따로 있어 위시리스트에서 고쳐 주세요.</p>' : `<div class="row"><label class="field" style="flex:1;min-width:120px">값(₩)<input name="값" value="${esc(first.값)}" inputmode="numeric" maxlength="12"></label><label class="field" style="flex:1;min-width:120px">어디서<input name="어디" value="${esc(first.어디)}" maxlength="60"></label></div>`}
+    <label class="field">언제<select name="우선순위">${PRIOS.map((p) => `<option ${p === first.우선순위 ? 'selected' : ''}>${p}</option>`).join('')}</select></label>
+    <label class="field">브랜드<input name="브랜드" value="${esc(first.브랜드)}" maxlength="60"></label>
+    <label class="field">링크<input name="링크" value="${esc(first.링크)}" maxlength="2000" inputmode="url" placeholder="https://"></label>
+    ${id && !x.산것 ? `<label class="check"><input type="checkbox" name="안사" ${first.안사 ? 'checked' : ''}> 안 사기로 했어요</label>` : ''}
+    ${id ? '<button type="button" class="btn danger small" id="wishDel">지우기</button>' : ''}`,
+  (fd) => {
+    const g = (k) => (fd.has(k) ? String(fd.get(k)).trim() : k === '안사' ? '' : first[k]);
+    const 이름 = g('이름'), 링크 = safeUrl(g('링크')), diff = (k) => !id || g(k) !== first[k];
+    if (!이름) { $('#wishErr').textContent = '이름을 적어 주세요.'; return false; }
+    if (Number.isNaN(toNum(g('값')))) { $('#wishErr').textContent = BAD_NUM; return false; }
+    if (g('링크') && !링크) { $('#wishErr').textContent = '링크는 https://로 시작하게 적어 주세요.'; return false; }
+    if (id && !Object.keys(first).some((k) => (k === '안사' && x.산것 ? false : diff(k)))) return true; // 바꾼 게 없음
+    return wishSubmit(id || newId, (p) => {
+      const c = {}; // 이 창에서 바꾼 칸만
+      if (diff('이름')) c.이름_한글 = 이름;
+      if (diff('브랜드')) c.브랜드_한글 = g('브랜드');
+      if (diff('링크')) c.링크 = 링크;
+      if (diff('우선순위')) c.우선순위 = g('우선순위');
+      if (!yen && (diff('값') || diff('어디'))) c.한국가격 = { ...(p.한국가격 || {}), ...(diff('값') ? { 금액: toNum(g('값')) } : {}), ...(diff('어디') ? { 어디: g('어디') && [g('어디'), ...(String((p.한국가격 || {}).어디 || '').match(/[(（][^)）]*[)）]?/g) || [])].join(' ') } : {}) };
+      if (id && !x.산것 && diff('안사')) c.필요없음 = g('안사') ? ymd(new Date()) : '';
+      return c;
+    }, id ? '위시리스트에도 저장했어요' : '위시리스트에 담았어요', id ? undefined : { fresh: WishLink.blank(newId, list), undo: { deleted: true } });
+  });
+  const del = $('#wishDel');
+  if (del) del.onclick = () => wishSubmit(id, () => ({ deleted: true }), `«${x.이름.slice(0, 14)}» 지웠어요`, { revive: true, undo: { deleted: false } }); // 응답이 끊긴 뒤 다시 눌러도 되게
+}
+function buyWish(id) {
+  const x = canEditWish() && wishItem(id);
+  if (!x) return;
+  const yen = (S.wish.lists.find((l) => l.id === x.목록) || {}).엔;
+  openWishDialog(`<h3>🛍 샀어요 · ${esc(x.이름)}</h3><p class="hint">값을 몰라도 그냥 저장해도 돼요.</p>
+    <div class="row"><label class="field" style="flex:1;min-width:120px">산 값(${yen ? '¥' : '₩'}, 1개)<input name="가격" value="${toNum(x.값) ?? ''}" inputmode="numeric" maxlength="12"></label>
+    <label class="field" style="flex:1;min-width:120px">개수<input name="개수" type="number" min="1" max="999" value="${x.개수 || 1}"></label></div>
+    <label class="field">산 곳<input name="산곳" value="${esc(x.어디 || '')}" maxlength="60"></label>
+    <label class="field">날짜<input name="날짜" type="date" value="${ymd(new Date())}"></label>`,
+  (fd) => Number.isNaN(toNum(fd.get('가격'))) ? (($('#wishErr').textContent = BAD_NUM), false) : wishSubmit(id, () => ({ 구입: { 완료: true, 가격: toNum(fd.get('가격')), 개수: Math.max(1, Math.round(toNum(fd.get('개수')) || 1)), 산곳: String(fd.get('산곳') || '').trim(), 날짜: String(fd.get('날짜') || '') }, 필요없음: '' }), `«${x.이름.slice(0, 14)}» 샀어요`));
+}
+function unbuyWish(id) {
+  if (wishPending.has(id)) return;
+  document.querySelectorAll('[data-wbuy], [data-wedit]').forEach((b) => { if ((b.dataset.wbuy || b.dataset.wedit) === id) b.disabled = true; });
+  toast('바꾸는 중…');
+  wishSave(id, () => ({ 구입: { ...NOT_BOUGHT } })).then((before) => { wishRender(); toast('산 것 표시를 풀었어요', () => wishUndo(id, before)); }, (e) => { wishRender(); toast(e.message); });
+}
+
 // 여행 수첩에 보일 목록만 고름. 처음엔 아무것도 안 골라 둠(다른 목록이 상대에게 보이지 않게)
 function chooseWish(data, picks, src, done) {
   if (dlg.open) return say('다른 창이 열려 있어서 목록을 못 띄웠어요. 다시 눌러 주세요.');
@@ -524,7 +645,7 @@ let toastTimer;
 function toast(msg, undo) {
   const t = $('#toast');
   t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button">되돌리기</button>' : ''}`;
-  if (undo) t.querySelector('button').onclick = () => { undo(); t.classList.remove('show'); };
+  if (undo) t.querySelector('button').onclick = () => { t.classList.remove('show'); undo(); };
   t.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), undo ? 8000 : 2200);
@@ -575,6 +696,8 @@ document.addEventListener('click', (e) => {
   if (t.id === 'syncOff') { TripSync.disconnect(); render(); toast('이 기기 연결을 끊었어요. 내용은 이 기기에 남아요'); return; }
   if (t.id === 'exp') { download(`여행수첩-${ymd(new Date())}.json`, S); toast('파일을 받았어요. 상대에게 보내 주세요'); return; }
   if (t.id === 'wishClear') { const before = S.wish; S.wish = null; save(); render(); toast('목록을 지웠어요', () => { S.wish = before; save(); render(); }); return; }
+  if (t.id === 'wishAdd') { editWish(null); return; }
+  if (t.dataset.wedit) { editWish(t.dataset.wedit); return; }
   if (t.id === 'wishNow') { refreshWish(true); return; }
   if (t.id === 'wishPick') { const l = WishLink.read(); if (l) linkWish(l.url, l.key); return; }
   if (t.id === 'wishOff') {
@@ -591,6 +714,7 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.dataset.booked) { placeById(t.dataset.booked).예약완료 = t.checked; save(); render(); return; }
   if (t.dataset.todo) { const x = S.todos.find((y) => y.id === t.dataset.todo); x.done = t.checked; save(); render(); return; }
+  if (t.dataset.wbuy) { const on = t.checked; t.checked = !on; if (on) buyWish(t.dataset.wbuy); else unbuyWish(t.dataset.wbuy); return; } // 표시는 저장된 뒤에 바뀜
   if (t.id === 'wishList') { try { localStorage.setItem(VIEW_KEY, t.value); } catch { /* 무시 */ } render(); return; }
   if (t.id === 'wishFile' && t.files[0]) { importWish(t.files[0]); return; }
   if (t.id === 'impFile' && t.files[0]) { importTrip(t.files[0]); }
