@@ -87,7 +87,7 @@ function startSync() {
     S = normalize(merge(S));
     if (JSON.stringify({ ...S, updatedAt: 0 }) === was) return; // 바뀐 게 없으면 다시 그리지 않음(쓰던 글·포커스 유지)
     saveLocal(); render();
-  }, renderSyncDot, () => dlg.open);
+  }, renderSyncDot, () => dlg.open || !!(document.activeElement && document.activeElement.closest('#wishForm')));
 }
 function renderSyncDot() {
   const st = TripSync.state();
@@ -151,7 +151,10 @@ function render() {
   $('#todoCount').textContent = todoCount() || '';
   document.querySelectorAll('.tabs button').forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
   const main = $('#main');
+  const wf = $('#wishForm'), keep = wf && { url: wf.elements.url.value, pw: wf.elements.pw.value, open: wf.closest('details').open }; // 다시 그려도 넣던 주소·비밀번호를 남김
   main.innerHTML = { days: viewDays, places: viewPlaces, todo: viewTodo, shop: viewShop, set: viewSet }[tab]();
+  const nf = keep && $('#wishForm');
+  if (nf) { nf.elements.url.value = keep.url; nf.elements.pw.value = keep.pw; nf.closest('details').open = keep.open; }
   reveal(main);
 }
 
@@ -236,23 +239,94 @@ function viewTodo() {
     <form class="row" id="todoForm" style="margin-top:var(--space-3)"><label class="field" style="flex:1"><span class="hint">새로 정할 것</span><input name="t" required maxlength="80" placeholder="예: 공항 가는 차 정하기"></label><button class="btn main" style="align-self:flex-end">더하기</button></form>`;
 }
 
+const VIEW_KEY = 'trip-plan:wish-view'; // 지금 보는 위시 목록(이 기기만. 같이 쓰기로 보내지 않음)
+let wishMsg = ''; // 마지막 가져오기 결과(이 기기 화면에만)
 function viewShop() {
-  const w = S.wish;
+  const w = S.wish, link = WishLink.read();
   let body = '';
   if (w && w.lists && w.lists.length) {
-    const list = w.lists.find((l) => l.id === w.listId) || w.lists[0];
+    const list = w.lists.find((l) => l.id === localStorage.getItem(VIEW_KEY)) || w.lists[0];
     const items = w.items.filter((x) => x.목록 === list.id);
-    const left = items.filter((x) => !x.산것 && !x.필요없음);
-    body = `<div class="panel"><div class="row"><label class="field" style="flex:1"><span>위시 목록</span><select id="wishList">${w.lists.map((l) => `<option value="${esc(l.id)}" ${l.id === list.id ? 'selected' : ''}>${esc(l.이름)} (${w.items.filter((x) => x.목록 === l.id).length})</option>`).join('')}</select></label></div>
-      <p class="hint">${esc(new Date(w.at).toLocaleString('ko-KR'))} 백업 기준 · 읽기만 해요. 고치기·산 것 표시는 위시리스트에서.</p>
+    const gone = (x) => x.산것 || x.필요없음;
+    const left = items.filter((x) => !gone(x));
+    const row = (x) => {
+      const u = safeUrl(x.링크), sub = [x.브랜드, x.값, x.산것 ? '산 것' : x.필요없음 ? '안 사기로' : x.우선순위].filter(Boolean).join(' · ');
+      return `<li class="${gone(x) ? 'bought' : ''}">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(x.이름)}</a>` : esc(x.이름)}<small>${esc(sub)}</small></li>`;
+    };
+    body = `<div class="panel">${w.lists.length > 1
+      ? `<label class="field"><span>위시 목록</span><select id="wishList">${w.lists.map((l) => `<option value="${esc(l.id)}" ${l.id === list.id ? 'selected' : ''}>${esc(l.이름)} (${w.items.filter((x) => x.목록 === l.id).length})</option>`).join('')}</select></label>`
+      : `<h2 style="margin-top:0">${esc(list.이름)}</h2>`}
       <p><b>남은 것 ${left.length}개</b> / 전체 ${items.length}개</p>
-      <ul class="wish-list">${items.map((x) => `<li class="${x.산것 || x.필요없음 ? 'bought' : ''}">${esc(x.이름)}<small>${x.산것 ? '산 것' : x.필요없음 ? '안 사기로' : esc(x.우선순위 || '')}</small></li>`).join('') || '<li>이 목록은 비어 있어요.</li>'}</ul></div>`;
+      <ul class="wish-list">${[...left, ...items.filter(gone)].map(row).join('') || '<li>이 목록엔 아직 담은 게 없어요. 위시리스트에서 이 목록에 담으면 여기에도 보여요.</li>'}</ul>
+      <p class="hint">${esc(new Date(w.at).toLocaleString('ko-KR'))}에 바뀐 내용까지예요. 고치기·산 것 표시는 위시리스트에서 해요.</p></div>`;
   }
-  return `<p class="lead">살 것은 <b>위시리스트 앱이 원본</b>이에요. 여기서는 열어 보기와 미리 보기만 해요.</p>
-    <div class="row" style="margin-bottom:var(--space-3)"><a class="btn main" href="${WISH_URL}" target="_blank" rel="noopener">🛍 위시리스트 열기</a>
-    <button type="button" class="btn" data-pick="wishFile">📄 위시 백업 파일로 미리 보기</button><input type="file" id="wishFile" accept="application/json,.json" hidden>
-    ${w ? '<button type="button" class="btn danger small" id="wishClear">미리 보기 지우기</button>' : ''}</div>
-    ${body || '<div class="empty"><img src="icons/icon-192.png" alt=""><p>위시리스트 설정 → «JSON으로 내보내기»로 받은 파일을 넣으면<br>여기서 남은 살 것을 볼 수 있어요.</p></div>'}`;
+  const manage = link
+    ? `<div class="row wish-tools"><button type="button" class="btn" id="wishNow">🔄 지금 가져오기</button><button type="button" class="btn" id="wishPick">목록 고르기</button><button type="button" class="btn danger" id="wishOff">연동 끊기</button></div>
+      <p class="hint" id="wishMsg" role="status">${esc(wishMsg || '앱을 열 때마다 저절로 가져와요.')}</p>`
+    : `<details class="panel wish-tools" ${w ? '' : 'open'}><summary>🔗 위시리스트 연동하기</summary>
+      <p class="hint">위시리스트 주인 기기에서 한 번만 하면 돼요. 고른 목록만 가져오고, 같이 쓰기를 켰으면 상대에게도 보여요. 주소와 비밀번호는 이 기기에만 남아요.</p>
+      <form id="wishForm" style="display:grid;gap:var(--space-2)"><label class="field">웹 앱 주소 <span class="hint">위시리스트 설정의 동기화 칸에 있는 주소</span><input name="url" type="url" required maxlength="300" placeholder="https://script.google.com/…/exec"></label>
+      <label class="field">위시리스트 비밀번호<input name="pw" type="password" autocomplete="off" required></label>
+      <button class="btn main">연동하기</button><p id="wishMsg" role="status" class="hint">${esc(wishMsg)}</p></form>
+      <div class="row"><button type="button" class="btn small" data-pick="wishFile">📄 백업 파일로 넣기</button><input type="file" id="wishFile" accept="application/json,.json" hidden>${w ? '<button type="button" class="btn danger small" id="wishClear">보이는 목록 지우기</button>' : ''}</div></details>`;
+  return `<p class="lead">살 것은 <b>위시리스트 앱이 원본</b>이에요. 여기서는 보기만 해요.</p>
+    <div class="row" style="margin-bottom:var(--space-3)"><a class="btn main" href="${WISH_URL}" target="_blank" rel="noopener">🛍 위시리스트 열기</a></div>
+    ${body}${manage}`;
+}
+
+/* ---------- 위시리스트 연동 ---------- */
+function setWish(w) { // 바뀐 게 없으면 저장도 다시 그리기도 안 함(같이 쓰기 시트에 헛쓰기 방지)
+  if (!w || WishLink.same(w, S.wish)) return false;
+  S.wish = w; save(); return true;
+}
+function say(m) { wishMsg = m; const el = $('#wishMsg'); if (el) el.textContent = m; }
+let wishBusy = false;
+async function refreshWish(manual) {
+  const link = WishLink.read();
+  if (!link) return;
+  if (wishBusy) { if (manual) say('가져오는 중이에요…'); return; }
+  // 다른 기기가 연동해 넣은 목록은 저절로 덮지 않는다(서로 번갈아 바꾸지 않게)
+  if (S.wish && S.wish.src !== link.src) { say('다른 기기에서 넣은 목록을 보고 있어요. 이 기기 것으로 바꾸려면 «목록 고르기»를 누르세요.'); return; }
+  if ((!manual && S.wish && (!navigator.onLine || Date.now() - (link.checked || 0) < 5 * 60000))) return; // 목록이 비어 있으면 5분을 기다리지 않음
+  wishBusy = true; say('가져오는 중…');
+  try {
+    const data = await WishLink.pull(link.url, link.key);
+    const now = WishLink.read();
+    if (!now || now.src !== link.src || (S.wish && S.wish.src !== link.src)) return say(''); // 그새 연동을 끊었거나 다른 기기 목록이 들어옴
+    WishLink.write({ ...now, checked: Date.now() });
+    const w = WishLink.pickOnly(data, now.picks || [], now.src);
+    say(w ? `${new Date().toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' })}에 확인했어요` : '고른 목록이 위시리스트에 없어요. «목록 고르기»를 눌러 주세요');
+    if (setWish(w) && tab === 'shop') render();
+  } catch (e) { say(e.message); } finally { wishBusy = false; }
+}
+// 여행 수첩에 보일 목록만 고름. 처음엔 아무것도 안 골라 둠(다른 목록이 상대에게 보이지 않게)
+function chooseWish(data, picks, src, done) {
+  if (dlg.open) return say('다른 창이 열려 있어서 목록을 못 띄웠어요. 다시 눌러 주세요.');
+  openDialog(`<h3>🛍 어느 목록을 보여 줄까요?</h3><p class="hint">고른 목록만 여행 수첩에 들어가고 상대에게도 보여요.</p>
+    <div class="pick">${data.lists.map((l) => `<label><input type="checkbox" name="wl" value="${esc(l.id)}" ${picks.includes(l.id) ? 'checked' : ''}> ${esc(l.이름)} (${data.items.filter((x) => x.목록 === l.id).length})</label>`).join('')}</div>
+    <p class="form-err" id="wishErr" role="alert"></p>`,
+  (fd) => {
+    const ids = fd.getAll('wl').map(String);
+    if (!ids.length) { $('#wishErr').textContent = '목록을 하나 이상 골라 주세요.'; return false; }
+    done(ids); setWish(WishLink.pickOnly(data, ids, src)); render(); toast('살 것을 가져왔어요');
+  });
+}
+async function linkWish(url, key) {
+  if (wishBusy) return say('가져오는 중이에요. 잠시 뒤 다시 눌러 주세요.');
+  wishBusy = true; say('연결하는 중…');
+  try {
+    const data = await WishLink.pull(url, key); say('');
+    const old = WishLink.read(), src = (old && old.src) || uid('w');
+    chooseWish(data, (old && old.picks) || [], src, (picks) => WishLink.write({ url, key, picks, src, checked: Date.now() }));
+  } catch (e) { say(e.message); } finally { wishBusy = false; }
+}
+// 같은 브라우저에 위시리스트가 연결돼 있으면 주소·비밀번호 칸을 채워 둠
+async function fillWishForm() {
+  if (WishLink.read() || !$('#wishForm')) return;
+  const c = await WishLink.fromSameBrowser(); const f = $('#wishForm');
+  if (!c || !f || f.elements.url.value || f.elements.pw.value) return;
+  f.elements.url.value = c.url; f.elements.pw.value = c.key;
+  say('이 브라우저의 위시리스트에서 주소와 비밀번호를 찾았어요. «연동하기»만 누르세요.');
 }
 
 function viewSet() {
@@ -404,17 +478,8 @@ async function importWish(file) {
   let d;
   try { d = await readJson(file); } catch { return toast('파일을 못 읽었어요'); }
   if (!d || d.app !== 'japan_shopping') return toast(d && d.app === 'trip-plan' ? '여행 수첩 파일이에요. ⚙️ 가져오기에 넣어 주세요.' : '위시리스트 백업 파일이 아니에요');
-  const lists = ((d.설정 && d.설정.목록들) || []).map((l) => ({ id: String(l.id), 이름: String(l.이름 || l.id) }));
-  if (!lists.length) return toast('목록이 없는 파일이에요');
-  const ids = new Set(lists.map((l) => l.id));
-  const items = (d.상품 || []).filter((x) => !x.deleted).map((x) => ({
-    이름: String(x.이름_한글 || x.이름_일본어 || '이름 없음'),
-    목록: ids.has(String(x.목록)) ? String(x.목록) : lists[0].id,
-    우선순위: String(x.우선순위 || ''), 산것: !!(x.구입 && x.구입.완료), 필요없음: !!x.필요없음,
-  }));
-  const prevId = S.wish && S.wish.listId;
-  S.wish = { at: d.exportedAt || new Date().toISOString(), lists, items, listId: ids.has(prevId) ? prevId : lists[0].id };
-  save(); render(); toast(`살 것 ${items.length}개를 읽었어요`);
+  let data; try { data = WishLink.convert(d.설정 && d.설정.목록들, d.상품); } catch (e) { return toast(e.message); }
+  chooseWish(data, S.wish && S.wish.src === 'file' ? S.wish.lists.map((l) => l.id) : [], 'file', () => {}); // 옛 판이 통째로 넣은 목록은 미리 고르지 않음
 }
 
 /* ---------- 알림 ---------- */
@@ -447,7 +512,7 @@ addEventListener('scroll', () => {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button, [data-goto]');
   if (!t) return;
-  if (t.dataset.tab) { tab = t.dataset.tab; render(); scrollTo({ top: 0 }); $('#main').focus({ preventScroll: true }); return; }
+  if (t.dataset.tab) { tab = t.dataset.tab; render(); scrollTo({ top: 0 }); $('#main').focus({ preventScroll: true }); if (tab === 'shop') { refreshWish(); fillWishForm(); } return; }
   if (t.id === 'refresh') { location.reload(); return; }
   if (t.dataset.pick) { const inp = document.getElementById(t.dataset.pick); inp.value = ''; inp.click(); return; }
   if (t.dataset.slot) { const [d, s] = t.dataset.slot.split('|'); editSlot(d, s); return; }
@@ -465,7 +530,14 @@ document.addEventListener('click', (e) => {
   if (t.id === 'syncNow') { TripSync.sync(() => S); return; }
   if (t.id === 'syncOff') { TripSync.disconnect(); render(); toast('이 기기 연결을 끊었어요. 내용은 이 기기에 남아요'); return; }
   if (t.id === 'exp') { download(`여행수첩-${ymd(new Date())}.json`, S); toast('파일을 받았어요. 상대에게 보내 주세요'); return; }
-  if (t.id === 'wishClear') { const before = S.wish; S.wish = null; save(); render(); toast('미리 보기를 지웠어요', () => { S.wish = before; save(); render(); }); return; }
+  if (t.id === 'wishClear') { const before = S.wish; S.wish = null; save(); render(); toast('목록을 지웠어요', () => { S.wish = before; save(); render(); }); return; }
+  if (t.id === 'wishNow') { refreshWish(true); return; }
+  if (t.id === 'wishPick') { const l = WishLink.read(); if (l) linkWish(l.url, l.key); return; }
+  if (t.id === 'wishOff') {
+    const link = WishLink.read(), before = S.wish; const mine = !!before && !!link && before.src === link.src; // 다른 기기가 넣은 목록은 남김
+    WishLink.write(null); wishMsg = ''; if (mine) { S.wish = null; save(); } render();
+    toast(mine ? '연동을 끊고 목록을 뺐어요' : '이 기기 연동을 끊었어요', () => { WishLink.write(link); if (mine) { S.wish = before; save(); } render(); }); return;
+  }
   if (t.id === 'reset') {
     const before = clone(S); S = normalize(clone(window.TRIP_SEED)); save(); render();
     toast('처음 추천본으로 돌렸어요', () => { S = before; save(); render(); });
@@ -475,7 +547,7 @@ document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.dataset.booked) { placeById(t.dataset.booked).예약완료 = t.checked; save(); render(); return; }
   if (t.dataset.todo) { const x = S.todos.find((y) => y.id === t.dataset.todo); x.done = t.checked; save(); render(); return; }
-  if (t.id === 'wishList') { S.wish.listId = t.value; save(); render(); return; }
+  if (t.id === 'wishList') { try { localStorage.setItem(VIEW_KEY, t.value); } catch { /* 무시 */ } render(); return; }
   if (t.id === 'wishFile' && t.files[0]) { importWish(t.files[0]); return; }
   if (t.id === 'impFile' && t.files[0]) { importTrip(t.files[0]); }
 });
@@ -488,9 +560,14 @@ document.addEventListener('submit', (e) => {
     e.preventDefault(); const fd = new FormData(e.target);
     const msg = $('#syncMsg'); msg.textContent = '연결하는 중…';
     TripSync.connect(String(fd.get('pw')), String(fd.get('by') || '').trim(), () => S)
-      .then((way) => { startSync(); render(); toast(way === 'down' ? '같이 쓰기를 켰어요. 시트 일정을 받았어요' : '같이 쓰기를 켰어요. 이 기기 일정을 시트에 올렸어요'); })
+      .then((way) => { startSync(); render(); refreshWish(); toast(way === 'down' ? '같이 쓰기를 켰어요. 시트 일정을 받았어요' : '같이 쓰기를 켰어요. 이 기기 일정을 시트에 올렸어요'); })
       .catch((err) => { msg.textContent = err.message === '비밀번호가 맞지 않아요' ? err.message : '연결이 안 돼요: ' + err.message; });
     return;
+  }
+  if (e.target.id === 'wishForm') {
+    e.preventDefault(); const fd = new FormData(e.target); const url = String(fd.get('url')).trim();
+    if (!WishLink.okUrl(url)) return say('주소는 https://script.google.com/ 으로 시작해 /exec 로 끝나야 해요');
+    linkWish(url, String(fd.get('pw'))); return;
   }
   if (e.target.id === 'tripForm') {
     e.preventDefault(); const fd = new FormData(e.target);
@@ -506,3 +583,5 @@ document.addEventListener('submit', (e) => {
 S = load();
 render();
 startSync();
+refreshWish();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshWish(); });
