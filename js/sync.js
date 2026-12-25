@@ -161,5 +161,6 @@ window.TripSync = (() => {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(getS); });
     addEventListener('online', () => sync(getS));
   }
-  return { start, changed, connect, disconnect, sync, on, hasApi: () => !!API, state: () => state, pending: () => Object.keys(dirty).length, by: () => ls.get(K_BY, '') };
+  const mapList = async (url) => (await call('maplist', { url })).list; // 구글 맵스 공유 목록(서버가 읽어 줌)
+  return { mapList, start, changed, connect, disconnect, sync, on, hasApi: () => !!API, state: () => state, pending: () => Object.keys(dirty).length, by: () => ls.get(K_BY, '') };
 })();

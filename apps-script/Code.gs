@@ -5,7 +5,7 @@
  * 배포: 웹 앱, 실행: 나, 액세스: 모든 사용자. 코드를 고치면 새 버전 → 같은 배포 주소 유지.
  * 겹치면 나중에 저장한 쪽이 이긴다(조각 단위). 지우기는 deleted=TRUE 표시만 한다.
  */
-const VERSION = 2; // 2: 서버 시각, 조각별 오류 처리
+const VERSION = 3; // 2: 서버 시각, 조각별 오류 처리 / 3: 구글 맵스 공유 목록 읽기
 const TAB = '조각';
 const COLS = ['key', 'json', 'updatedAt', 'by', 'deleted'];
 const MAX_JSON = 45000; // 시트 칸 하나 한도(5만 자)보다 작게
@@ -21,6 +21,7 @@ function doPost(e) {
     switch (d.action) {
       case 'pull': return out_(pull_());
       case 'push': return out_(withLock_(() => push_(d.pieces || [], String(d.by || '').slice(0, 20))));
+      case 'maplist': return out_({ ok: true, list: mapList_(String(d.url || '')) });
     }
     return out_({ ok: false, error: '모르는 요청: ' + d.action });
   } catch (err) {
@@ -29,6 +30,45 @@ function doPost(e) {
 }
 
 function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+// 편집기에서 한 번 실행: «외부 서비스 연결» 권한을 허락하는 용도(구글 맵스 첫 화면만 열어 봄)
+function 권한허락() { UrlFetchApp.fetch('https://www.google.com/maps', { muteHttpExceptions: true }); }
+
+/* 구글 맵스 공유 목록 읽기. 공식 API가 아니라 구글이 모양을 바꾸면 멈출 수 있다(그때는 오류 글만 돌려줌) */
+const LIST_ID = /(?:placelists\/list\/|!11m\d+!2s|!1m\d+!2s)([\w-]{16,60})/;
+function listId_(url) {
+  let u = url;
+  for (let i = 0; i < 5; i++) {
+    if (!/^https:\/\/(maps\.app\.goo\.gl|(www\.|maps\.)?google\.(com|co\.kr))\//.test(u)) break; // 구글 맵스 밖으로는 안 감
+    let plain = u; try { plain = decodeURIComponent(u); } catch (e) { /* 그대로 */ }
+    const m = plain.match(LIST_ID);
+    if (m) return m[1];
+    const h = UrlFetchApp.fetch(u, { followRedirects: false, muteHttpExceptions: true }).getAllHeaders();
+    const next = h.Location || h.location;
+    if (!next) break;
+    u = String(next);
+  }
+  throw new Error('구글 맵스 공유 목록 링크가 아니에요');
+}
+function mapList_(url) {
+  const id = listId_(url);
+  const pb = '!1m1!1s' + id + '!2e2!3e2!4i500!16b1';
+  const res = UrlFetchApp.fetch('https://www.google.com/maps/preview/entitylist/getlist?authuser=0&hl=ko&gl=kr&pb=' + encodeURIComponent(pb), { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) throw new Error('목록을 못 읽었어요. 구글 맵스에서 «링크가 있는 사람»에게 공유돼 있는지 봐 주세요');
+  return parseList_(res.getContentText('UTF-8'), id);
+}
+function parseList_(text, id) {
+  let L; try { L = JSON.parse(text.slice(text.indexOf('[')))[0]; } catch (e) { L = null; }
+  if (!Array.isArray(L) || typeof L[4] !== 'string' || (L[8] != null && !Array.isArray(L[8]))) throw new Error('목록을 못 읽었어요. 구글 맵스에서 목록이 «링크가 있는 사람»에게 공유돼 있는지 봐 주세요(그래도 안 되면 구글이 목록 모양을 바꾼 거예요).');
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const items = (Array.isArray(L[8]) ? L[8] : []).map((x) => {
+    const p = (x && x[1]) || [], at = p[5] || [], ids = p[6] || [];
+    return { 이름: str(x && x[2]).slice(0, 60), 메모: str(x && x[3]).slice(0, 200), 주소: str(p[4]).slice(0, 200),
+      lat: typeof at[2] === 'number' ? at[2] : null, lng: typeof at[3] === 'number' ? at[3] : null,
+      cid: /^-?\d+$/.test(str(ids[1])) ? ids[1] : '', 담은이: str(((x && x[12]) || [])[0]).slice(0, 20) };
+  }).filter((x) => x.이름);
+  return { id: id, 이름: L[4], items: items };
+}
 
 function withLock_(fn) {
   const lock = LockService.getScriptLock();

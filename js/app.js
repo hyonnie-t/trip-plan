@@ -152,10 +152,13 @@ function render() {
   document.querySelectorAll('.tabs button').forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
   const main = $('#main');
   const wf = $('#wishForm'), keep = wf && { url: wf.elements.url.value, pw: wf.elements.pw.value, open: wf.closest('details').open }; // 다시 그려도 넣던 주소·비밀번호를 남김
+  const chips = $('.map-items', main), at = chips ? chips.scrollTop : 0; // 다시 그려도 보던 자리 그대로
   main.innerHTML = { days: viewDays, places: viewPlaces, todo: viewTodo, shop: viewShop, set: viewSet }[tab]();
   const nf = keep && $('#wishForm');
   if (nf) { nf.elements.url.value = keep.url; nf.elements.pw.value = keep.pw; nf.closest('details').open = keep.open; }
+  const now = $('.map-items', main); if (now) now.scrollTop = at;
   reveal(main);
+  if (tab === 'places') MapList.load(mapUrl(S.trip.지도목록), redrawMapList);
 }
 
 function nextBox() {
@@ -191,10 +194,43 @@ function viewDays() {
   }).join('')}</div>`;
 }
 
+// 구글 맵스 공유 목록: 지도 + 목록. 목록에 더하고 빼는 건 구글 맵스에서
+function viewMapList() {
+  const url = mapUrl(S.trip.지도목록);
+  if (!url) return `<div class="panel maplist"><h2>🗺 구글 맵스 목록</h2><p class="lead">둘이 같이 쓰는 구글 맵스 목록을 여기서 바로 볼 수 있어요.</p><button type="button" class="btn" id="mapListSet">목록 연결하기</button></div>`;
+  const L = MapList.list(url);
+  const items = L ? L.items : [];
+  const cur = items.find((x) => MapList.idOf(x) === MapList.sel()) || items[0];
+  const mine = cur && S.places.find((p) => mapUrl(p.지도) === mapUrl(MapList.linkOf(cur)) || nameKey(p.이름) === nameKey(cur.이름));
+  const msg = !TripSync.on() ? '⚙️에서 비밀번호로 연결하면 목록이 보여요.' : MapList.err(url) ? `${MapList.err(url)}${L ? ' 지난번에 읽은 목록을 보여 줘요.' : ' ↻ 다시 읽기를 눌러 보세요.'}` : !L ? '목록을 읽는 중이에요…' : !items.length ? '목록이 비어 있어요. 구글 맵스에서 저장하면 여기에 떠요.' : '';
+  return `<div class="panel maplist"><h2>🗺 ${esc(L ? L.이름 : '구글 맵스 목록')}${L ? ` <small>${items.length}곳</small>` : ''}</h2>
+    ${msg ? `<p class="hint" role="status">${esc(msg)}</p>` : ''}
+    ${cur ? `<iframe class="map" title="${esc(cur.이름)} 지도" src="${esc(MapList.embedOf(cur))}" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+      <div class="chips map-items">${items.map((x) => `<button type="button" class="chip" data-mapitem="${esc(MapList.idOf(x))}" aria-pressed="${x === cur}">${esc(x.이름)}</button>`).join('')}</div>
+      <p class="facts">${[['주소', cur.주소], ['메모', cur.메모], ['저장', cur.담은이]].filter(([, v]) => v).map(([k, v]) => `<span><b>${k}</b> ${esc(v)}</span>`).join('')}</p>
+      <div class="row">${mine ? `<button type="button" class="btn small" data-goto="${esc(mine.id)}">✔️ 장소 카드 보기</button>` : '<button type="button" class="btn main small" id="mapItemAdd">＋ 일정에 쓸 장소로 담기</button>'}
+      <a class="btn small" href="${esc(MapList.linkOf(cur))}" target="_blank" rel="noopener noreferrer">구글 맵스에서 보기</a></div>` : ''}
+    <div class="row map-tools"><button type="button" class="btn small" id="mapListLoad">↻ 다시 읽기</button><a class="btn small" href="${esc(url)}" target="_blank" rel="noopener noreferrer">목록 열기</a><button type="button" class="btn small" id="mapListSet">목록 바꾸기</button></div></div>`;
+}
+const redrawMapList = () => { if (tab === 'places' && !dlg.open) render(); };
+function setMapList() {
+  openDialog(`<h3>🗺 구글 맵스 목록 연결</h3>
+    <p class="hint">구글 맵스 → 저장됨 → 목록 → 공유 → 링크 복사. 비우고 저장하면 연결을 끊어요.</p>
+    <label class="field">목록 링크<textarea name="link" maxlength="2000">${esc(S.trip.지도목록 || '')}</textarea></label>
+    <p class="form-err" id="mapErr" role="alert"></p>`,
+  (fd) => {
+    const raw = String(fd.get('link') || '').trim(), { url } = readShared(raw);
+    if (raw && !url) { $('#mapErr').textContent = '구글 맵스 링크를 못 찾았어요. 목록의 공유 → 링크 복사로 다시 붙여넣어 주세요.'; return false; }
+    const old = S.trip.지도목록;
+    if (url) S.trip.지도목록 = url; else delete S.trip.지도목록;
+    save(); setTimeout(() => { render(); MapList.load(url, redrawMapList, true); }, 0);
+    toast(url ? '목록을 연결했어요' : '목록 연결을 끊었어요', old && old !== url ? () => { S.trip.지도목록 = old; save(); render(); MapList.load(old, redrawMapList, true); } : undefined);
+  });
+}
 function viewPlaces() {
   const list = S.places.filter((p) => filter === '전체' || (filter === '골라둠' ? p.골라둠 : p.종류 === filter));
   const chip = (id, label) => `<button type="button" class="chip" data-filter="${id}" aria-pressed="${filter === id}">${label} <small>${id === '전체' ? S.places.length : id === '골라둠' ? S.places.filter((p) => p.골라둠).length : S.places.filter((p) => p.종류 === id).length}</small></button>`;
-  return `<p class="lead">둘이 가고 싶은 곳을 모아요. 구글 맵스에서 공유 → 링크 복사한 뒤 «지도에서 담기»에 붙여넣으세요. ⭐로 골라 두면 일정에 넣을 때 위에 떠요.</p>
+  return viewMapList() + `<p class="lead">둘이 가고 싶은 곳을 모아요. 구글 맵스에서 공유 → 링크 복사한 뒤 «지도에서 담기»에 붙여넣으세요. ⭐로 골라 두면 일정에 넣을 때 위에 떠요.</p>
     <div class="filters">${chip('전체', '전체')}${chip('골라둠', '⭐ 골라 둠')}${KINDS.map((k) => chip(k.id, `${k.emo} ${kindLabel(k.id)}`)).join('')}</div>
     <div class="row" style="margin-bottom:var(--space-3)"><button type="button" class="btn main" id="addMap">🗺 지도에서 담기</button><button type="button" class="btn" id="addPlace">＋ 직접 적기</button></div>
     ${list.length ? `<div class="cards">${list.map(card).join('')}</div>` : `<div class="empty"><img src="icons/icon-192.png" alt=""><p>여기에 맞는 장소가 아직 없어요.</p></div>`}`;
@@ -371,11 +407,11 @@ function editSlot(date, slot) {
       `<label><input type="checkbox" name="pl" value="${esc(p.id)}" ${sl.places.includes(p.id) ? 'checked' : ''}> ${p.골라둠 ? '⭐' : ''}${kindOf(p.종류).emo} ${esc(p.이름)}</label>`).join('') || '<p class="hint">장소 탭에서 먼저 장소를 더해 주세요.</p>'}</div></div>`,
   (fd) => { sl.memo = String(fd.get('memo') || '').trim(); sl.places = fd.getAll('pl').map(String); save(); render(); toast(`${md(date)} ${slot} 저장했어요`); });
 }
-function addFromMap() {
+function addFromMap(pre = {}) { // pre: 공유 목록에서 고른 곳 {link, 이름, 위치}
   openDialog(`<h3>🗺 지도에서 담기</h3>
     ${TripSync.on() ? '' : '<p class="hint">아직 이 기기에만 저장돼요. ⚙️에서 비밀번호로 연결하면 담은 곳이 같이 올라가 둘이 봐요.</p>'}
-    <label class="field">구글 맵스 링크<textarea name="link" required maxlength="2000" placeholder="구글 맵스 → 공유 → 링크 복사 → 여기에 붙여넣기"></textarea></label>
-    <label class="field">이름<input name="이름" required maxlength="60"></label>
+    <label class="field">구글 맵스 링크<textarea name="link" required maxlength="2000" placeholder="구글 맵스 → 공유 → 링크 복사 → 여기에 붙여넣기">${esc(pre.link || '')}</textarea></label>
+    <label class="field">이름<input name="이름" value="${esc(pre.이름 || '')}" required maxlength="60"></label>
     <label class="field">종류<select name="종류">${KINDS.map((k) => `<option value="${k.id}" ${(KINDS.some((x) => x.id === filter) ? filter : '맛집') === k.id ? 'selected' : ''}>${k.emo} ${kindLabel(k.id)}</option>`).join('')}</select></label>
     <label class="field">한 줄 <span class="hint">왜 가고 싶은지(빈칸 가능)</span><input name="한줄" maxlength="60"></label>
     <p class="form-err" id="mapErr" role="alert"></p>`,
@@ -388,7 +424,7 @@ function addFromMap() {
     const same = S.places.find((x) => mapUrl(x.지도) === url);
     if (same) return err(`이미 담은 곳이에요: ${same.이름}`);
     if (S.places.some((x) => nameKey(x.이름) === nameKey(이름))) return err('같은 이름이 이미 있어요. 다른 지점이면 이름에 지점을 붙여 주세요.');
-    const p = { id: uid('my-'), 종류: String(fd.get('종류')), 이름, 한줄: String(fd.get('한줄') || '').trim(), 대략위치: '', 운영: '', 예약: '확인 필요', 예약완료: false, 가격대: '', 주의: '', 출처: [], 골라둠: true, 지도: url, 담은이: TripSync.by() };
+    const p = { id: uid('my-'), 종류: String(fd.get('종류')), 이름, 한줄: String(fd.get('한줄') || '').trim(), 대략위치: String(pre.위치 || '').slice(0, 60), 운영: '', 예약: '확인 필요', 예약완료: false, 가격대: '', 주의: '', 출처: [], 골라둠: true, 지도: url, 담은이: TripSync.by() };
     S.places.push(p); save(); showPlace(p.id); toast(`«${이름}» 담았어요`);
   });
   const link = $('#dlgForm [name="link"]'), name = $('#dlgForm [name="이름"]');
@@ -470,6 +506,7 @@ async function importTrip(file) {
   if (!d || d.app !== 'trip-plan') return toast(d && d.app === 'japan_shopping' ? '위시리스트 파일이에요. «살 것» 탭에 넣어 주세요.' : '이 앱의 파일이 아니에요');
   if (!d.trip || !isDate(d.trip.시작) || !isDate(d.trip.끝) || d.trip.끝 < d.trip.시작) return toast('여행 날짜가 없는 파일이에요');
   const before = clone(S);
+  if (!d.trip.지도목록 && S.trip.지도목록) d.trip.지도목록 = S.trip.지도목록; // 옛 파일이면 연결한 목록을 남김
   if (!d.wish) d.wish = S.wish; // 상대 파일에 위시 사본이 없으면 내 것을 남김
   S = normalize(d); save(); render();
   toast('가져왔어요', () => { S = before; save(); render(); });
@@ -520,6 +557,13 @@ document.addEventListener('click', (e) => {
   if (t.dataset.filter) { filter = t.dataset.filter; render(); return; }
   if (t.dataset.star) { const p = placeById(t.dataset.star); p.골라둠 = !p.골라둠; save(); render(); return; }
   if (t.dataset.edit) { editPlace(t.dataset.edit); return; }
+  if (t.dataset.mapitem) { MapList.select(t.dataset.mapitem); render(); const b = document.querySelector('.map-items [aria-pressed="true"]'); if (b) b.focus({ preventScroll: true }); return; }
+  if (t.id === 'mapListSet') { setMapList(); return; }
+  if (t.id === 'mapListLoad') { t.disabled = true; t.textContent = '읽는 중…'; MapList.load(mapUrl(S.trip.지도목록), redrawMapList, true); return; }
+  if (t.id === 'mapItemAdd') {
+    const L = MapList.list(mapUrl(S.trip.지도목록)); const x = L && (L.items.find((i) => MapList.idOf(i) === MapList.sel()) || L.items[0]);
+    if (x) addFromMap({ link: MapList.linkOf(x), 이름: x.이름, 위치: x.주소 }); return;
+  }
   if (t.id === 'addMap') { addFromMap(); return; }
   if (t.id === 'addPlace') { editPlace(null); return; }
   if (t.dataset.deltodo) {

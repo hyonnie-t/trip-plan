@@ -11,7 +11,7 @@ const [cmd = 'check', extra] = process.argv.slice(2);
 const norm = (s) => s.replace(/\r\n/g, '\n').replace(/\n+$/, '') + '\n';
 const local = norm(fs.readFileSync(path.join(here, '..', 'apps-script', 'Code.gs'), 'utf8'));
 const MANIFEST = { timeZone: 'Asia/Seoul', exceptionLogging: 'STACKDRIVER', runtimeVersion: 'V8',
-  oauthScopes: ['https://www.googleapis.com/auth/spreadsheets.currentonly'],
+  oauthScopes: ['https://www.googleapis.com/auth/spreadsheets.currentonly', 'https://www.googleapis.com/auth/script.external_request'],
   webapp: { executeAs: 'USER_DEPLOYING', access: 'ANYONE_ANONYMOUS' } };
 const tok = JSON.parse(fs.readFileSync(path.join(os.homedir(), 'claude-mcp', 'google-mcp', 'token-deploy.json'), 'utf8'));
 const r = await fetch(tok.token_uri || 'https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -27,8 +27,10 @@ const code = files.find((f) => f.type === 'SERVER_JS' && f.name === '코드');
 console.log('편집기 «코드» == 레포 Code.gs:', !!code && norm(code.source) === local);
 if (cmd === 'push') {
   // 매니페스트는 편집기에 있는 것을 그대로 둔다(권한 범위가 바뀌면 다시 허락해야 해서). 없을 때만 MANIFEST.
+  // push scopes: 권한 범위만 MANIFEST대로 바꿈 → 주인이 편집기에서 «권한허락»을 실행한 뒤에만 deploy(안 그러면 앱 전체가 멈춤)
   const out = files.filter((f) => !(f.type === 'SERVER_JS' && f.name === '코드'));
   if (!out.some((f) => f.name === 'appsscript')) out.push({ name: 'appsscript', type: 'JSON', source: JSON.stringify(MANIFEST, null, 2) });
+  if (extra === 'scopes') { const m = out.find((f) => f.name === 'appsscript'); m.source = JSON.stringify({ ...JSON.parse(m.source), oauthScopes: MANIFEST.oauthScopes }, null, 2); console.log('권한 범위 바꿈'); }
   out.push({ name: '코드', type: 'SERVER_JS', source: local });
   await api('/content', { method: 'PUT', body: JSON.stringify({ files: out }) });
   console.log('올림: 코드');
