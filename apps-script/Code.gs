@@ -5,7 +5,7 @@
  * 배포: 웹 앱, 실행: 나, 액세스: 모든 사용자. 코드를 고치면 새 버전 → 같은 배포 주소 유지.
  * 겹치면 나중에 저장한 쪽이 이긴다(조각 단위). 지우기는 deleted=TRUE 표시만 한다.
  */
-const VERSION = 3; // 2: 서버 시각, 조각별 오류 처리 / 3: 구글 맵스 공유 목록 읽기
+const VERSION = 4; // 2: 서버 시각, 조각별 오류 처리 / 3: 구글 맵스 공유 목록 읽기 / 4: 그새 바뀐 조각은 덮지 않고 stale로 돌려줌
 const TAB = '조각';
 const COLS = ['key', 'json', 'updatedAt', 'by', 'deleted'];
 const MAX_JSON = 45000; // 시트 칸 하나 한도(5만 자)보다 작게
@@ -104,13 +104,14 @@ function pull_() {
   return { ok: true, version: VERSION, pieces: list, at: new Date().toISOString() };
 }
 
-// pieces: [{key, json, deleted}] — 나중에 도착한 쪽이 이긴다. 받지 못한 조각은 skipped로 돌려준다
+// pieces: [{key, json, deleted, seen?}] — seen(보내는 쪽이 마지막으로 본 시각)이 지금과 다르면 덮지 않는다. 없으면 나중에 도착한 쪽이 이긴다. 받지 못한 조각은 skipped로 돌려준다
 function push_(pieces, by) {
   if (!Array.isArray(pieces) || pieces.length > 300) throw new Error('조각 수가 이상해요');
   const sh = sheet_();
   const have = {};
   rows_(sh).forEach((r) => { have[r.key] = r; });
   const skipped = [];
+  const stale = [];
   const appends = [];
   // 시각은 서버가 찍는다(두 폰 시계가 달라도 «나중에 도착한 쪽이 이김»이 어긋나지 않게)
   const at = new Date().toISOString();
@@ -123,10 +124,11 @@ function push_(pieces, by) {
       if (json) JSON.parse(json); // 깨진 JSON은 받지 않음
       const row = [key, json, at, by, p.deleted ? 'TRUE' : 'FALSE'];
       const old = have[key];
+      if (old && typeof p.seen === 'string' && p.seen !== old.updatedAt) { stale.push(key); return; } // 상대가 먼저 바꿈: 앱이 다시 받아 합친 뒤 보냄(옛 앱은 seen이 없어 전처럼)
       if (old) sh.getRange(old.row, 1, 1, COLS.length).setNumberFormat('@').setValues([row]);
       else { appends.push(row); have[key] = { row: -1 }; }
     } catch (err) { skipped.push(key); } // 한 조각이 이상해도 나머지는 저장
   });
   if (appends.length) sh.getRange(sh.getLastRow() + 1, 1, appends.length, COLS.length).setNumberFormat('@').setValues(appends);
-  return Object.assign(pull_(), { skipped: skipped });
+  return Object.assign(pull_(), { skipped: skipped, stale: stale });
 }
