@@ -10,13 +10,14 @@
 - `js/seed.js` 빈 틀(`window.TRIP_SEED`). **개인 일정·예약 번호·PIN은 넣지 않는다**
 - `js/sync.js` 같이 쓰기(`window.TripSync`) — 아래 «같이 쓰기»
 - `js/wish.js` 위시리스트 연동(`window.WishLink`) — 아래 «위시리스트와의 관계»
+- `js/maplist.js` 구글 맵스 공유 목록 읽어 온 것 보관·링크 만들기(`window.MapList`)
 - `js/app.js` 화면 전부. 이 기기 저장은 localStorage `trip-plan:v1`
 - `apps-script/Code.gs` 백엔드 원본(시트에 붙은 앱스 스크립트)
 - `tools/gas-deploy.mjs` 백엔드 올리기·새 버전 배포(`check | push | deploy "설명"`, 같은 배포 주소 유지). 열쇠는 `~/claude-mcp/google-mcp/token-deploy.json`(레포 밖)
 - `images/cover-1200.jpg`, `icons/icon-*.png`
 
 ## 데이터
-`{app:'trip-plan', v, trip:{제목,시작,끝,숙소,체크인,체크아웃,항공[]}, days:{날짜:{slots:{오전|점심|오후|저녁|밤:{memo, places:[장소id]}}}}, todos:[{id,text,note,done}], places:[{id,종류,이름,한줄,대략위치,운영,예약(필요|권장|불필요|확인 필요),예약완료,가격대,주의,출처[{이름,주소,메모}],검증,골라둠,지도?,담은이?}], wish:{at,listId,lists,items}|null, updatedAt}`
+`{app:'trip-plan', v, trip:{제목,시작,끝,숙소,체크인,체크아웃,항공[],지도목록?}, days:{날짜:{slots:{오전|점심|오후|저녁|밤:{memo, places:[장소id]}}}}, todos:[{id,text,note,done}], places:[{id,종류,이름,한줄,대략위치,운영,예약(필요|권장|불필요|확인 필요),예약완료,가격대,주의,출처[{이름,주소,메모}],검증,골라둠,지도?,담은이?}], wish:{at,listId,lists,items}|null, updatedAt}`
 - 일정 칸은 장소 **id만** 가진다. 장소를 지우면 일정에서도 뺀다(되돌리기 있음). `normalize()`도 없는 id를 걸러 낸다(다른 기기에서 지운 경우).
 - `검증`은 조사 때 붙인 판단(«2곳 이상»/«1곳뿐»). 출처를 고치면 지우고 출처 개수로 다시 판단.
 - `지도`는 구글 맵스 주소(`mapUrl()`을 통과한 것만), `담은이`는 ⚙️ «내 이름». 둘 다 없을 수 있다. 장소 조각 안에 있어 Code.gs는 그대로다. 짧은 링크(maps.app.goo.gl)만 붙이면 이름을 못 읽어 직접 적는다(브라우저가 못 풀고, 앱스 스크립트로 풀려면 주인 권한 승인이 다시 필요).
@@ -39,6 +40,11 @@
 - 연결이 안 될 때는 백업 JSON(`app:'japan_shopping'`)을 넣어도 된다(목록 고르기는 같음).
 - 여행 JSON(`app:'trip-plan'`)과 위시 JSON은 `app` 값으로 서로 거른다.
 
+## 구글 맵스 공유 목록 (2026-12-25)
+- 장소 탭 맨 위. 링크는 `trip.지도목록`(둘이 같이 씀), 내용은 Code.gs `maplist`가 읽어 주고 기기 localStorage `trip-plan:maplist`에 둔다. 1분에 한 번까지만 읽는다. **목록 링크·내용은 레포에 쓰지 않는다.**
+- 목록 화면 자체는 구글이 iframe을 막아서(X-Frame-Options) 고른 곳 하나만 `output=embed` 지도로 보여 준다. 읽는 주소(`entitylist/getlist`)는 공식 API가 아니라 모양이 바뀌면 멈춘다 → `parseList_` 자리 번호를 고친다.
+- 권한 `script.external_request`가 필요하다. 순서: `push scopes`(그냥 `push`는 범위를 안 바꿈) → 주인이 편집기에서 `권한허락` 실행·승인 → `deploy`. 승인 전에 deploy하면 같이 쓰기까지 멈춘다.
+
 ## 규칙
 - 외부 라이브러리·CDN 없음. 정적 파일만. GitHub Pages(main 루트).
 - 장소 조사: 로그인 없이 보는 공개 자료만, 광고·협찬 글 빼기, 서로 다른 출처 2곳 이상.
@@ -59,3 +65,4 @@
 | 종류 «볼거리» | 글자값 | 고르기에 있음 | 영향 없음 | 일정 고르기 순서는 `KINDS` 순 | 그대로 담김 | 📍로 보임. 옛 판에서 고치면 종류가 바뀔 수 있어 새로고침 필요 | `KINDS` |
 | 위시 연동(`js/wish.js`, `S.wish`의 브랜드·값·링크) | `wish` 조각째 오감, 바뀐 게 없으면 안 올림 | 목록 고르기로 바꿈 | «연동 끊기»는 목록도 빼고 되돌리기 있음. ⚙️ 처음으로 돌려도 연동한 기기가 다음에 다시 가져옴 | 영향 없음 | 사본은 담기고 주소·비밀번호는 안 담김 | 옛 판은 이름·우선순위만 보임 | `WishLink`, `refreshWish`, `trip-plan:wish-link` |
 | «지도에서 담기» 창 | 창이 열린 동안 맞추기 미룸(`dlg.open`) | — | 담은 뒤 고치기 → 지우기 | ⭐로 담겨 일정 고르기 위쪽 | — | — | `addFromMap` |
+| `trip.지도목록`과 목록 칸(`js/maplist.js`) | `trip` 조각째 오감 | «목록 바꾸기», 여행 정보 저장은 그대로 둠 | 비우면 끊김·되돌리기 있음 | «장소로 담기»로 카드가 된 뒤에만 일정에 들어감 | 링크만 담김, 옛 파일을 가져오면 지금 링크를 남김 | 안 보이지만 값은 남음 | `지도목록`, `MapList`, `mapList_`, `parseList_` |
