@@ -139,7 +139,12 @@ window.TripSync = (() => {
     }
     ls.set(K_SYNCED, synced); ls.set(K_DIRTY, dirty);
     if (Object.keys(dirty).length) { await sync(getS); return 'up'; }
-    ls.set('trip-plan:before-connect', getS()); // 시트 것으로 바꾸기 전 이 기기 내용 한 부(⚙️에서 파일로 받을 수 있음)
+    ls.set('trip-plan:before-connect', getS()); // 시트 것으로 바꾸기 전 이 기기 내용 한 부(화면에서 꺼내는 단추는 없음)
+    // 연결 전에 이 기기에서 직접 담은 장소(my-)는 버리지 않고 같이 올린다. 시트에 있거나 지운 적 있는 것, 같은 지도 링크는 빼고
+    const have = new Set(res.pieces.map((p) => p.key));
+    const maps = new Set(res.pieces.filter((p) => !p.deleted && p.key.startsWith('place:')).map((p) => { try { return JSON.parse(p.json).지도; } catch { return ''; } }).filter(Boolean));
+    for (const p of getS().places) if (String(p.id).startsWith('my-') && !have.has('place:' + p.id) && !maps.has(p.지도)) dirty['place:' + p.id] = new Date().toISOString();
+    ls.set(K_DIRTY, dirty);
     apply(res.pieces, true); setStatus('ok', '받았어요');
     return 'down';
   }

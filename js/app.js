@@ -4,7 +4,7 @@ const KEY = 'trip-plan:v1';
 const WISH_URL = 'https://hyonnie-t.github.io/wish_list/';
 const SLOTS = ['오전', '점심', '오후', '저녁', '밤'];
 const KINDS = [
-  { id: '마사지', emo: '💆' }, { id: '맛집', emo: '🍜' }, { id: '카페', emo: '☕' },
+  { id: '마사지', emo: '💆' }, { id: '맛집', emo: '🍜' }, { id: '카페', emo: '☕' }, { id: '볼거리', emo: '🏞' },
   { id: '숙소안', emo: '🏨', label: '숙소 안' }, { id: '쇼핑', emo: '🛍' },
 ];
 const kindOf = (id) => KINDS.find((k) => k.id === id) || { id, emo: '📍' };
@@ -16,6 +16,34 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const safeUrl = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '');
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const clone = (o) => JSON.parse(JSON.stringify(o));
+
+/* ---------- 구글 맵스 링크 ---------- */
+// 구글 맵스 주소만 받아 다듬은 주소를 돌려줌(아니면 ''). 짧은 링크는 뒤에 붙는 공유 표시(?g_st=…)를 뗀다
+function mapUrl(raw) {
+  let u; try { u = new URL(String(raw || '').trim()); } catch { return ''; }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.port) return '';
+  const short = (u.hostname === 'maps.app.goo.gl' && u.pathname.length > 1) || (u.hostname === 'goo.gl' && u.pathname.startsWith('/maps/'));
+  const full = /^(www\.|maps\.)?google\.(com|[a-z]{2}|com?\.[a-z]{2})$/.test(u.hostname) && (u.hostname.startsWith('maps.') || /^\/maps(\/|$)/.test(u.pathname));
+  if (!short && !full) return '';
+  u.protocol = 'https:';
+  if (short) { u.search = ''; u.hash = ''; }
+  return u.href;
+}
+// 공유로 복사한 글에서 링크와 이름을 뽑음. 짧은 링크만 있으면 이름은 빈칸(직접 적음)
+function readShared(text) {
+  const t = String(text || '');
+  const url = (t.match(/https?:\/\/[^\s<>"]+/gi) || []).map(mapUrl).find(Boolean) || '';
+  let name = t.replace(/https?:\/\/[^\s<>"]+/gi, '\n').split('\n').map((x) => x.trim()).find(Boolean) || '';
+  if (!name && url) {
+    const u = new URL(url);
+    const m = u.pathname.match(/\/maps\/place\/([^/@]+)/);
+    try { name = m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : u.searchParams.get('query') || u.searchParams.get('q') || ''; } catch { name = ''; }
+    if (/^[-\d.,\s°'"NSEW]+$/.test(name)) name = ''; // 좌표만 있으면 이름이 아님
+  }
+  return { url, name: name.slice(0, 60) };
+}
+const nameKey = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
+const mapLink = (p) => mapUrl(p.지도) || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([p.이름, p.대략위치].filter(Boolean).join(' '))}`;
 
 /* ---------- 저장 ---------- */
 let S;
@@ -163,14 +191,15 @@ function viewDays() {
 function viewPlaces() {
   const list = S.places.filter((p) => filter === '전체' || (filter === '골라둠' ? p.골라둠 : p.종류 === filter));
   const chip = (id, label) => `<button type="button" class="chip" data-filter="${id}" aria-pressed="${filter === id}">${label} <small>${id === '전체' ? S.places.length : id === '골라둠' ? S.places.filter((p) => p.골라둠).length : S.places.filter((p) => p.종류 === id).length}</small></button>`;
-  return `<p class="lead">광고 글은 빼고, 서로 다른 출처 2곳 이상이 좋다고 한 곳을 모았어요. ⭐로 골라 두면 일정에 넣을 때 위에 떠요.</p>
+  return `<p class="lead">둘이 가고 싶은 곳을 모아요. 구글 맵스에서 공유 → 링크 복사한 뒤 «지도에서 담기»에 붙여넣으세요. ⭐로 골라 두면 일정에 넣을 때 위에 떠요.</p>
     <div class="filters">${chip('전체', '전체')}${chip('골라둠', '⭐ 골라 둠')}${KINDS.map((k) => chip(k.id, `${k.emo} ${kindLabel(k.id)}`)).join('')}</div>
-    <div class="row" style="margin-bottom:var(--space-3)"><button type="button" class="btn main" id="addPlace">＋ 장소 더하기</button></div>
+    <div class="row" style="margin-bottom:var(--space-3)"><button type="button" class="btn main" id="addMap">🗺 지도에서 담기</button><button type="button" class="btn" id="addPlace">＋ 직접 적기</button></div>
     ${list.length ? `<div class="cards">${list.map(card).join('')}</div>` : `<div class="empty"><img src="icons/icon-192.png" alt=""><p>여기에 맞는 장소가 아직 없어요.</p></div>`}`;
 }
 function card(p, i) {
   const src = (p.출처 || []).filter((s) => s && (s.주소 || s.이름));
   const verified = isVerified(p);
+  const fromMap = !verified && !p.검증 && !src.length && mapUrl(p.지도); // 우리가 지도에서 담은 곳(조사한 곳이 아님)
   const used = usedDates(p.id);
   const facts = [['어디', p.대략위치], ['운영', p.운영], ['가격대', p.가격대], ['주의', p.주의]].filter(([, v]) => v);
   return `<article class="card reveal" id="p-${esc(p.id)}" style="--d:${Math.min(i, 8) * 0.05}s">
@@ -178,7 +207,7 @@ function card(p, i) {
       <div style="min-width:0"><h3>${esc(p.이름)}</h3>${p.한줄 ? `<p class="one-line">${esc(p.한줄)}</p>` : ''}</div>
       <button type="button" class="star" data-star="${esc(p.id)}" aria-pressed="${!!p.골라둠}" aria-label="${p.골라둠 ? '골라 둔 것 풀기' : '골라 두기'}">${p.골라둠 ? '⭐' : '☆'}</button></div>
     <div class="meta"><span class="tag">${esc(kindLabel(p.종류))}</span>
-      ${verified ? `<span class="tag done">출처 2곳 이상 확인</span>` : `<span class="tag one">검증 덜 됨 · 더 확인</span>`}
+      ${fromMap ? `<span class="tag">🗺 ${p.담은이 ? esc(p.담은이) + ' 담음' : '지도에서 담음'}</span>` : verified ? `<span class="tag done">출처 2곳 이상 확인</span>` : `<span class="tag one">검증 덜 됨 · 더 확인</span>`}
       ${needsBooking(p) ? `<span class="tag ${p.예약완료 ? 'done' : 'book'}">${p.예약완료 ? '예약 끝' : `예약 ${esc(p.예약)}`}</span>` : p.예약 === '확인 필요' ? '<span class="tag">예약 확인 필요</span>' : ''}
       ${used.length ? `<span class="tag in">📅 ${used.map(md).join(', ')}</span>` : ''}</div>
     ${facts.length ? `<p class="facts">${facts.map(([k, v]) => `<span><b>${k}</b> ${esc(v)}</span>`).join('')}</p>` : ''}
@@ -187,6 +216,7 @@ function card(p, i) {
       return `<li>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(s.이름 || u)}</a>` : esc(s.이름)}${s.메모 ? ` — ${esc(s.메모)}` : ''}</li>`;
     }).join('')}</ol></details>` : ''}
     <div class="card-foot">${needsBooking(p) ? `<label class="check"><input type="checkbox" data-booked="${esc(p.id)}" ${p.예약완료 ? 'checked' : ''}> 예약했어요</label>` : ''}
+      <a class="btn small" href="${esc(mapLink(p))}" target="_blank" rel="noopener noreferrer" aria-label="${esc(p.이름)} 구글 맵스에서 ${mapUrl(p.지도) ? '열기' : '찾기'}">🗺 ${mapUrl(p.지도) ? '지도 열기' : '지도에서 찾기'}</a>
       <button type="button" class="btn small" data-edit="${esc(p.id)}">고치기</button></div>
   </article>`;
 }
@@ -237,7 +267,7 @@ function viewSet() {
         <p id="syncMsg" role="status">${esc(syncLine())}</p>
         <div class="row"><button type="button" class="btn main" id="syncNow">🔄 지금 맞추기</button><button type="button" class="btn danger small" id="syncOff">이 기기 연결 끊기</button></div>`
       : TripSync.hasApi()
-        ? `<p class="lead">둘이 같은 비밀번호를 넣으면 같은 일정을 같이 보고 고쳐요. 처음 연결하면 이 기기 내용이 시트에 있는 일정으로 바뀌어요(시트가 비어 있으면 이 기기 내용을 올려요). 이 기기에서 따로 고친 게 있으면 먼저 아래 «내보내기»로 받아 두세요.</p>
+        ? `<p class="lead">둘이 같은 비밀번호를 넣으면 같은 일정을 같이 보고 고쳐요. 처음 연결하면 이 기기 내용이 시트에 있는 일정으로 바뀌어요(시트가 비어 있으면 이 기기 내용을 올려요). 직접 담은 장소는 남겨서 같이 올려요. 이 기기에서 따로 고친 게 있으면 먼저 아래 «내보내기»로 받아 두세요.</p>
           <form id="syncForm" style="display:grid;gap:var(--space-2)"><label class="field">비밀번호<input name="pw" type="password" autocomplete="current-password" required></label>
           <label class="field">내 이름 <span class="hint">누가 고쳤는지 시트에 남아요(빈칸 가능)</span><input name="by" maxlength="20" value="${esc(TripSync.by())}"></label>
           <button class="btn main">연결하기</button><p id="syncMsg" role="status" class="hint"></p></form>`
@@ -267,6 +297,39 @@ function editSlot(date, slot) {
       `<label><input type="checkbox" name="pl" value="${esc(p.id)}" ${sl.places.includes(p.id) ? 'checked' : ''}> ${p.골라둠 ? '⭐' : ''}${kindOf(p.종류).emo} ${esc(p.이름)}</label>`).join('') || '<p class="hint">장소 탭에서 먼저 장소를 더해 주세요.</p>'}</div></div>`,
   (fd) => { sl.memo = String(fd.get('memo') || '').trim(); sl.places = fd.getAll('pl').map(String); save(); render(); toast(`${md(date)} ${slot} 저장했어요`); });
 }
+function addFromMap() {
+  openDialog(`<h3>🗺 지도에서 담기</h3>
+    ${TripSync.on() ? '' : '<p class="hint">아직 이 기기에만 저장돼요. ⚙️에서 비밀번호로 연결하면 담은 곳이 같이 올라가 둘이 봐요.</p>'}
+    <label class="field">구글 맵스 링크<textarea name="link" required maxlength="2000" placeholder="구글 맵스 → 공유 → 링크 복사 → 여기에 붙여넣기"></textarea></label>
+    <label class="field">이름<input name="이름" required maxlength="60"></label>
+    <label class="field">종류<select name="종류">${KINDS.map((k) => `<option value="${k.id}" ${(KINDS.some((x) => x.id === filter) ? filter : '맛집') === k.id ? 'selected' : ''}>${k.emo} ${kindLabel(k.id)}</option>`).join('')}</select></label>
+    <label class="field">한 줄 <span class="hint">왜 가고 싶은지(빈칸 가능)</span><input name="한줄" maxlength="60"></label>
+    <p class="form-err" id="mapErr" role="alert"></p>`,
+  (fd) => {
+    const { url } = readShared(fd.get('link'));
+    const 이름 = String(fd.get('이름') || '').trim();
+    const err = (m) => { $('#mapErr').textContent = m; return false; };
+    if (!url) return err('구글 맵스 링크를 못 찾았어요. 구글 맵스에서 공유 → 링크 복사로 다시 붙여넣어 주세요.');
+    if (!이름) return err('이름을 적어 주세요.');
+    const same = S.places.find((x) => mapUrl(x.지도) === url);
+    if (same) return err(`이미 담은 곳이에요: ${same.이름}`);
+    if (S.places.some((x) => nameKey(x.이름) === nameKey(이름))) return err('같은 이름이 이미 있어요. 다른 지점이면 이름에 지점을 붙여 주세요.');
+    const p = { id: uid('my-'), 종류: String(fd.get('종류')), 이름, 한줄: String(fd.get('한줄') || '').trim(), 대략위치: '', 운영: '', 예약: '확인 필요', 예약완료: false, 가격대: '', 주의: '', 출처: [], 골라둠: true, 지도: url, 담은이: TripSync.by() };
+    S.places.push(p); save(); showPlace(p.id); toast(`«${이름}» 담았어요`);
+  });
+  const link = $('#dlgForm [name="link"]'), name = $('#dlgForm [name="이름"]');
+  let auto = '';
+  link.addEventListener('input', () => { // 이름 칸을 직접 고쳤으면 건드리지 않음
+    $('#mapErr').textContent = '';
+    if (name.value && name.value !== auto) return;
+    name.value = auto = readShared(link.value).name;
+  });
+}
+function showPlace(id) {
+  tab = 'places'; filter = '전체'; render();
+  const el = document.getElementById('p-' + id);
+  if (el) { el.classList.add('show'); el.scrollIntoView({ block: 'center' }); }
+}
 function editPlace(id) {
   const p = id ? placeById(id) : { id: uid('my-'), 종류: filter in { 전체: 1, 골라둠: 1 } ? '맛집' : filter, 이름: '', 한줄: '', 대략위치: '', 운영: '', 예약: '확인 필요', 예약완료: false, 가격대: '', 주의: '', 출처: [], 골라둠: true };
   const src = [...(p.출처 || []), {}, {}].slice(0, Math.max(3, (p.출처 || []).length + 1));
@@ -275,6 +338,8 @@ function editPlace(id) {
     <label class="field">이름<input name="이름" value="${esc(p.이름)}" required maxlength="60"></label>
     <label class="field">한 줄<input name="한줄" value="${esc(p.한줄)}" maxlength="60"></label>
     <label class="field">어디<input name="대략위치" value="${esc(p.대략위치)}" maxlength="60"></label>
+    <label class="field">구글 맵스 링크<input name="지도" value="${esc(p.지도 || '')}" maxlength="2000" placeholder="공유 → 링크 복사한 것 붙여넣기"></label>
+    <p class="form-err" id="mapErr" role="alert"></p>
     <div class="row"><label class="field" style="flex:1">운영 시간<input name="운영" value="${esc(p.운영)}" maxlength="60"></label><label class="field" style="flex:1">가격대<input name="가격대" value="${esc(p.가격대)}" maxlength="40"></label></div>
     <label class="field">예약<select name="예약">${['필요', '권장', '불필요', '확인 필요'].map((v) => `<option ${p.예약 === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     <label class="field">주의<input name="주의" value="${esc(p.주의)}" maxlength="80"></label>
@@ -282,6 +347,10 @@ function editPlace(id) {
       `<div class="row"><input name="sn${i}" value="${esc(s.이름 || '')}" placeholder="어디(블로그·구글 리뷰)" style="flex:1;min-width:120px" aria-label="출처 ${i + 1} 이름"><input name="su${i}" value="${esc(s.주소 || '')}" placeholder="https://" style="flex:2;min-width:160px" aria-label="출처 ${i + 1} 주소" inputmode="url"></div>`).join('')}</div>
     ${id ? `<button type="button" class="btn danger" id="delPlace">이 장소 지우기</button>` : ''}`,
   (fd) => {
+    const 지도 = String(fd.get('지도') || '').trim(); const url = readShared(지도).url;
+    if (지도 && !url) { const m = $('#mapErr'); m.textContent = '구글 맵스 링크가 아니에요. 비우거나 다시 붙여넣어 주세요.'; m.scrollIntoView({ block: 'center' }); return false; }
+    if (url) p.지도 = url; else delete p.지도;
+    if (!id) p.담은이 = TripSync.by();
     for (const k of ['종류', '이름', '한줄', '대략위치', '운영', '가격대', '예약', '주의']) p[k] = String(fd.get(k) || '').trim();
     const old = p.출처 || [];
     p.출처 = src.map((_, i) => {
@@ -382,10 +451,11 @@ document.addEventListener('click', (e) => {
   if (t.id === 'refresh') { location.reload(); return; }
   if (t.dataset.pick) { const inp = document.getElementById(t.dataset.pick); inp.value = ''; inp.click(); return; }
   if (t.dataset.slot) { const [d, s] = t.dataset.slot.split('|'); editSlot(d, s); return; }
-  if (t.dataset.goto) { tab = 'places'; filter = '전체'; render(); const el = document.getElementById('p-' + t.dataset.goto); if (el) { el.classList.add('show'); el.scrollIntoView({ block: 'center' }); } return; }
+  if (t.dataset.goto) { showPlace(t.dataset.goto); return; }
   if (t.dataset.filter) { filter = t.dataset.filter; render(); return; }
   if (t.dataset.star) { const p = placeById(t.dataset.star); p.골라둠 = !p.골라둠; save(); render(); return; }
   if (t.dataset.edit) { editPlace(t.dataset.edit); return; }
+  if (t.id === 'addMap') { addFromMap(); return; }
   if (t.id === 'addPlace') { editPlace(null); return; }
   if (t.dataset.deltodo) {
     const at = S.todos.findIndex((x) => x.id === t.dataset.deltodo); const item = S.todos[at];
