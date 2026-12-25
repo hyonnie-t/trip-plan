@@ -85,17 +85,19 @@ function startSync() {
   TripSync.start(() => S, (merge) => {
     const was = JSON.stringify({ ...S, updatedAt: 0 });
     S = normalize(merge(S));
-    if (JSON.stringify({ ...S, updatedAt: 0 }) === was) return; // 바뀐 게 없으면 다시 그리지 않음(쓰던 글·포커스 유지)
-    saveLocal(); render();
-  }, renderSyncDot, () => dlg.open || !!(document.activeElement && document.activeElement.closest('#wishForm')));
+    if (JSON.stringify({ ...S, updatedAt: 0 }) !== was) { saveLocal(); renderSoon(); } // 바뀐 게 없으면 다시 그리지 않음(쓰던 글·포커스 유지)
+    return S;
+  }, renderSyncDot, () => dlg.open);
 }
 function renderSyncDot() {
   const st = TripSync.state();
   const el = $('#syncDot');
   if (!el) return;
   el.hidden = st.status === 'off';
-  el.textContent = { ok: '☁️', busy: '⏳', error: '⚠️' }[st.status] || '';
-  el.title = el.ariaLabel = st.status === 'error' ? st.msg : st.status === 'busy' ? '맞추는 중' : '같이 쓰기 연결됨';
+  const how = st.status === 'error' ? 'error' : TripSync.pending() ? 'busy' : 'ok'; // 보낼 게 있을 때만 ⏳(뒤에서 확인하는 건 안 보임)
+  const text = { ok: '☁️', busy: '⏳ 보내는 중', error: '⚠️ 못 맞춤' }[how];
+  if (el.textContent !== text) el.textContent = text;
+  el.title = el.ariaLabel = how === 'error' ? st.msg : how === 'busy' ? '보내는 중' : '둘이 같이 보고 있어요';
   const box = $('#syncMsg');
   if (box) box.textContent = syncLine();
 }
@@ -103,7 +105,7 @@ function syncLine() {
   const st = TripSync.state();
   const n = TripSync.pending();
   if (st.status === 'error') return st.msg;
-  if (st.status === 'busy') return '맞추는 중…';
+  if (st.status === 'busy' && (n || !st.at)) return '맞추는 중…';
   return `연결됨${st.at ? ` · 마지막으로 맞춤 ${st.at.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}` : ''}${n ? ` · 아직 못 보낸 변경 ${n}` : ''}`;
 }
 
@@ -144,20 +146,41 @@ function todoCount() { return bookingLeft().length + S.todos.filter((t) => !t.do
 /* ---------- 화면 ---------- */
 let tab = 'days';
 let filter = '전체';
+let drawnTab = '', drawnMap = '', waiting = false;
+// 상대가 고친 내용이 들어왔을 때: 창이 열려 있거나 글을 쓰는 중이면 끝난 뒤에 그림
+const typing = () => { const a = document.activeElement; return !!a && a.matches('#main textarea, #main select, #main input:not([type=checkbox]):not([type=radio]):not([type=file])'); };
+function renderSoon() { waiting = true; if (!dlg.open && !typing()) render(); }
+// 다시 그리면 사라지는 것을 적어 두었다가 돌려놓음
+function keepView(main) {
+  const forms = [...main.querySelectorAll('form[id]:not(#wishForm)')].map((f) => [f.id, [...f.elements].filter((e) => e.name && e.value !== e.defaultValue && e.matches('input, textarea')).map((e) => [e.name, e.value])]);
+  const opened = [...main.querySelectorAll('.card details[open]')].map((d) => d.closest('.card').id);
+  const a = document.activeElement; let focus = '';
+  if (a && main.contains(a)) { const d = [...a.attributes].find((x) => x.name.startsWith('data-')); focus = a.id ? '#' + CSS.escape(a.id) : d ? `[${d.name}="${CSS.escape(d.value)}"]` : ''; }
+  return () => {
+    for (const [id, vals] of forms) { const f = document.getElementById(id); if (f) for (const [n, v] of vals) if (f.elements[n]) f.elements[n].value = v; }
+    for (const id of opened) { const d = document.getElementById(id)?.querySelector('details'); if (d) d.open = true; }
+    const el = focus && main.querySelector(focus); if (el && document.activeElement !== el) el.focus({ preventScroll: true });
+  };
+}
 function render() {
+  waiting = false;
   $('#kicker').textContent = dday();
   $('#title').textContent = S.trip.제목;
   $('#sub').textContent = `${md(S.trip.시작)}(${dow(S.trip.시작)}) ~ ${md(S.trip.끝)}(${dow(S.trip.끝)}) · ${S.trip.숙소}${nights() ? ` ${nights()}박` : ''}`;
   $('#todoCount').textContent = todoCount() || '';
   document.querySelectorAll('.tabs button').forEach((b) => (b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')));
-  const main = $('#main');
+  const main = $('#main'), same = drawnTab === tab, back = same ? keepView(main) : null;
   const wf = $('#wishForm'), keep = wf && { url: wf.elements.url.value, pw: wf.elements.pw.value, open: wf.closest('details').open }; // 다시 그려도 넣던 주소·비밀번호를 남김
   const chips = $('.map-items', main), at = chips ? chips.scrollTop : 0; // 다시 그려도 보던 자리 그대로
-  main.innerHTML = { days: viewDays, places: viewPlaces, todo: viewTodo, shop: viewShop, set: viewSet }[tab]();
+  if (tab === 'places') drawPlaces(main, same);
+  else main.innerHTML = { days: viewDays, todo: viewTodo, shop: viewShop, set: viewSet }[tab]();
   const nf = keep && $('#wishForm');
   if (nf) { nf.elements.url.value = keep.url; nf.elements.pw.value = keep.pw; nf.closest('details').open = keep.open; }
   const now = $('.map-items', main); if (now) now.scrollTop = at;
-  reveal(main);
+  if (same) main.querySelectorAll('.reveal').forEach((e) => e.classList.add('show', 'still')); // 같은 화면이면 등장 움직임 없이(깜박이지 않게)
+  else reveal(main);
+  if (back) back();
+  drawnTab = tab;
   if (tab === 'places') MapList.load(mapUrl(S.trip.지도목록), redrawMapList);
 }
 
@@ -173,9 +196,10 @@ function nextBox() {
   return `<div class="next"><b>지금 무엇부터</b><ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul></div>`;
 }
 
+const unlinked = () => (TripSync.hasApi() && !TripSync.on() ? `<div class="panel unlinked"><p><b>지금은 이 기기에만 저장돼요.</b> 비밀번호를 한 번 넣으면 둘이 같은 일정을 봐요.</p><button type="button" class="btn main" data-connect>🤝 같이 쓰기 연결</button></div>` : '');
 function viewDays() {
   const fl = S.trip.항공 || [];
-  return nextBox() + `<div class="days">${tripDates(S.trip).map((date, i) => {
+  return unlinked() + nextBox() + `<div class="days">${tripDates(S.trip).map((date, i) => {
     const day = S.days[date];
     const tags = [];
     if (date === S.trip.체크인) tags.push('<span class="tag in">🔑 체크인</span>');
@@ -186,9 +210,9 @@ function viewDays() {
       <div class="slots">${SLOTS.map((s) => {
         const sl = day.slots[s];
         const chips = sl.places.map(placeById).filter(Boolean).map((p) =>
-          `<button type="button" class="chip" data-goto="${esc(p.id)}">${kindOf(p.종류).emo} ${esc(p.이름)}${needsBooking(p) ? (p.예약완료 ? ' ✔️' : ' 📞') : ''}</button>`).join('');
+          `<button type="button" class="chip" data-where="${esc(p.id)}|${date}|${s}" aria-label="${esc(p.이름)} 옮기기·빼기">${kindOf(p.종류).emo} ${esc(p.이름)}${needsBooking(p) ? (p.예약완료 ? ' ✔️' : ' 📞') : ''}</button>`).join('');
         return `<div class="slot"><span class="slot-name">${s}</span><div class="slot-body">
-          <p class="slot-memo${sl.memo ? '' : ' empty'}">${sl.memo ? esc(sl.memo) : '비어 있음'}</p>${chips ? `<div class="chips">${chips}</div>` : ''}</div>
+          <button type="button" class="slot-memo${sl.memo ? '' : ' empty'}" data-slot="${date}|${s}">${sl.memo ? esc(sl.memo) : chips ? '＋ 더 적기' : '＋ 눌러서 채우기'}</button>${chips ? `<div class="chips">${chips}</div>` : ''}</div>
           <button type="button" class="slot-edit" data-slot="${date}|${s}" aria-label="${md(date)} ${s} 고치기">✏️</button></div>`;
       }).join('')}</div></section>`;
   }).join('')}</div>`;
@@ -212,7 +236,7 @@ function viewMapList() {
       <a class="btn small" href="${esc(MapList.linkOf(cur))}" target="_blank" rel="noopener noreferrer">구글 맵스에서 보기</a></div>` : ''}
     <div class="row map-tools"><button type="button" class="btn small" id="mapListLoad">↻ 다시 읽기</button><a class="btn small" href="${esc(url)}" target="_blank" rel="noopener noreferrer">목록 열기</a><button type="button" class="btn small" id="mapListSet">목록 바꾸기</button></div></div>`;
 }
-const redrawMapList = () => { if (tab === 'places' && !dlg.open) render(); };
+const redrawMapList = () => { drawnMap = ''; if (tab === 'places' && !dlg.open) render(); };
 function setMapList() {
   openDialog(`<h3>🗺 구글 맵스 목록 연결</h3>
     <p class="hint">구글 맵스 → 저장됨 → 목록 → 공유 → 링크 복사. 비우고 저장하면 연결을 끊어요.</p>
@@ -230,32 +254,46 @@ function setMapList() {
 function viewPlaces() {
   const list = S.places.filter((p) => filter === '전체' || (filter === '골라둠' ? p.골라둠 : p.종류 === filter));
   const chip = (id, label) => `<button type="button" class="chip" data-filter="${id}" aria-pressed="${filter === id}">${label} <small>${id === '전체' ? S.places.length : id === '골라둠' ? S.places.filter((p) => p.골라둠).length : S.places.filter((p) => p.종류 === id).length}</small></button>`;
-  return viewMapList() + `<p class="lead">둘이 가고 싶은 곳을 모아요. 구글 맵스에서 공유 → 링크 복사한 뒤 «지도에서 담기»에 붙여넣으세요. ⭐로 골라 두면 일정에 넣을 때 위에 떠요.</p>
-    <div class="filters">${chip('전체', '전체')}${chip('골라둠', '⭐ 골라 둠')}${KINDS.map((k) => chip(k.id, `${k.emo} ${kindLabel(k.id)}`)).join('')}</div>
-    <div class="row" style="margin-bottom:var(--space-3)"><button type="button" class="btn main" id="addMap">🗺 지도에서 담기</button><button type="button" class="btn" id="addPlace">＋ 직접 적기</button></div>
-    ${list.length ? `<div class="cards">${list.map(card).join('')}</div>` : `<div class="empty"><img src="icons/icon-192.png" alt=""><p>여기에 맞는 장소가 아직 없어요.</p></div>`}`;
+  return {
+    bar: `<button type="button" class="btn main" id="addMap">＋ 담기</button><div class="filters">${chip('전체', '전체')}${chip('골라둠', '⭐ 골라 둠')}${KINDS.map((k) => chip(k.id, `${k.emo} ${kindLabel(k.id)}`)).join('')}</div>`,
+    map: viewMapList(),
+    cards: `<p class="lead">둘이 가고 싶은 곳을 모아요. 📅를 누르면 일정에 바로 들어가고, 그림(💆🍜)을 누르면 종류를 바꿀 수 있어요.</p>` + (list.length ? `<div class="cards">${list.map(card).join('')}</div>` : `<div class="empty"><img src="icons/icon-192.png" alt=""><p>여기에 맞는 장소가 아직 없어요. «＋ 담기»로 넣어 보세요.</p></div>`),
+  };
+}
+function drawPlaces(main, same) {
+  const v = viewPlaces();
+  if (!same || !$('#placeBox')) { main.innerHTML = `${unlinked()}<div class="place-bar" id="placeBar"></div><div id="mapBox"></div><div id="placeBox"></div>`; drawnMap = ''; }
+  const row = $('#placeBar .filters'), at = row ? row.scrollLeft : 0;
+  $('#placeBar').innerHTML = v.bar; $('#placeBar .filters').scrollLeft = at;
+  if (drawnMap !== v.map) { $('#mapBox').innerHTML = v.map; drawnMap = v.map; }
+  $('#placeBox').innerHTML = v.cards;
+}
+function setFilter(id) { // 고른 종류의 첫 장소가 바로 보이게
+  filter = id; render();
+  const b = $('#placeBar [aria-pressed="true"]'); if (b) b.parentElement.scrollTo({ left: b.offsetLeft - b.parentElement.offsetLeft - 48, behavior: reduce.matches ? 'auto' : 'smooth' });
+  scrollTo({ top: $('#placeBox').getBoundingClientRect().top + scrollY - $('.tabs').offsetHeight - $('#placeBar').offsetHeight - 16 });
 }
 function card(p, i) {
   const src = (p.출처 || []).filter((s) => s && (s.주소 || s.이름));
   const verified = isVerified(p);
-  const fromMap = !verified && !p.검증 && !src.length && mapUrl(p.지도); // 우리가 지도에서 담은 곳(조사한 곳이 아님)
-  const used = usedDates(p.id);
+  const ours = !verified && !p.검증 && !src.length && (mapUrl(p.지도) || String(p.id).startsWith('my-')); // 우리가 직접 담은 곳(조사한 곳이 아님)
+  const used = spotsOf(p.id);
   const facts = [['어디', p.대략위치], ['운영', p.운영], ['가격대', p.가격대], ['주의', p.주의]].filter(([, v]) => v);
   return `<article class="card reveal" id="p-${esc(p.id)}" style="--d:${Math.min(i, 8) * 0.05}s">
-    <div class="card-head"><span class="kind k-${esc(p.종류)}" aria-hidden="true">${kindOf(p.종류).emo}</span>
+    <div class="card-head"><button type="button" class="kind k-${esc(p.종류)}" data-kind="${esc(p.id)}" aria-label="${esc(p.이름)} 종류 바꾸기(지금 ${esc(kindLabel(p.종류))})">${kindOf(p.종류).emo}</button>
       <div style="min-width:0"><h3>${esc(p.이름)}</h3>${p.한줄 ? `<p class="one-line">${esc(p.한줄)}</p>` : ''}</div>
       <button type="button" class="star" data-star="${esc(p.id)}" aria-pressed="${!!p.골라둠}" aria-label="${p.골라둠 ? '골라 둔 것 풀기' : '골라 두기'}">${p.골라둠 ? '⭐' : '☆'}</button></div>
     <div class="meta"><span class="tag">${esc(kindLabel(p.종류))}</span>
-      ${fromMap ? `<span class="tag">🗺 ${p.담은이 ? esc(p.담은이) + ' 담음' : '지도에서 담음'}</span>` : verified ? `<span class="tag done">출처 2곳 이상 확인</span>` : `<span class="tag one">검증 덜 됨 · 더 확인</span>`}
-      ${needsBooking(p) ? `<span class="tag ${p.예약완료 ? 'done' : 'book'}">${p.예약완료 ? '예약 끝' : `예약 ${esc(p.예약)}`}</span>` : p.예약 === '확인 필요' ? '<span class="tag">예약 확인 필요</span>' : ''}
-      ${used.length ? `<span class="tag in">📅 ${used.map(md).join(', ')}</span>` : ''}</div>
+      ${ours ? `<span class="tag">${p.담은이 ? esc(p.담은이) + ' 담음' : '직접 담음'}</span>` : verified ? `<span class="tag done">출처 2곳 이상 확인</span>` : `<span class="tag one">검증 덜 됨 · 더 확인</span>`}
+      ${needsBooking(p) ? `<span class="tag ${p.예약완료 ? 'done' : 'book'}">${p.예약완료 ? '예약 끝' : `예약 ${esc(p.예약)}`}</span>` : p.예약 === '확인 필요' ? '<span class="tag">예약 확인 필요</span>' : ''}</div>
     ${facts.length ? `<p class="facts">${facts.map(([k, v]) => `<span><b>${k}</b> ${esc(v)}</span>`).join('')}</p>` : ''}
     ${src.length ? `<details class="src"><summary>출처 ${src.length}곳 보기</summary><ol>${src.map((s) => {
       const u = safeUrl(s.주소);
       return `<li>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(s.이름 || u)}</a>` : esc(s.이름)}${s.메모 ? ` — ${esc(s.메모)}` : ''}</li>`;
     }).join('')}</ol></details>` : ''}
     <div class="card-foot">${needsBooking(p) ? `<label class="check"><input type="checkbox" data-booked="${esc(p.id)}" ${p.예약완료 ? 'checked' : ''}> 예약했어요</label>` : ''}
-      <a class="btn small" href="${esc(mapLink(p))}" target="_blank" rel="noopener noreferrer" aria-label="${esc(p.이름)} 구글 맵스에서 ${mapUrl(p.지도) ? '열기' : '찾기'}">🗺 ${mapUrl(p.지도) ? '지도 열기' : '지도에서 찾기'}</a>
+      <button type="button" class="btn small${used.length ? ' on' : ''}" data-where="${esc(p.id)}">📅 ${used.length ? `${md(used[0][0])} ${used[0][1]}${used.length > 1 ? ` 외 ${used.length - 1}` : ''}` : '일정에 넣기'}</button>
+      <a class="btn small" href="${esc(mapLink(p))}" target="_blank" rel="noopener noreferrer" aria-label="${esc(p.이름)} 구글 맵스에서 ${mapUrl(p.지도) ? '열기' : '찾기'}">🗺 지도</a>
       <button type="button" class="btn small" data-edit="${esc(p.id)}">고치기</button></div>
   </article>`;
 }
@@ -494,7 +532,7 @@ function viewSet() {
       <div class="row"><label class="field" style="flex:1">체크인<input type="date" name="체크인" value="${esc(S.trip.체크인)}"></label><label class="field" style="flex:1">체크아웃<input type="date" name="체크아웃" value="${esc(S.trip.체크아웃)}"></label></div>
       <button class="btn main">여행 정보 저장</button></form></div>
     <h2>🤝 둘이 같이 쓰기</h2><div class="panel">${TripSync.on()
-      ? `<p class="lead">구글 시트에 같이 저장하고 있어요. 30초마다, 앱으로 돌아올 때마다 상대가 고친 걸 받아요. 같은 칸을 둘이 동시에 고치면 나중에 저장한 쪽이 남아요.</p>
+      ? `<p class="lead">구글 시트에 같이 저장하고 있어요. 몇 초마다, 앱으로 돌아올 때마다 상대가 고친 걸 받아요. 둘이 똑같은 칸을 동시에 고쳤을 때만 나중에 저장한 쪽이 남아요.</p>
         <p id="syncMsg" role="status">${esc(syncLine())}</p>
         <div class="row"><button type="button" class="btn main" id="syncNow">🔄 지금 맞추기</button><button type="button" class="btn danger small" id="syncOff">이 기기 연결 끊기</button></div>`
       : TripSync.hasApi()
@@ -511,77 +549,168 @@ function viewSet() {
 
 /* ---------- 대화상자 ---------- */
 const dlg = $('#dlg');
-function openDialog(html, onSubmit) {
+function openDialog(html, onSubmit) { // onSubmit이 없으면 누르는 즉시 저장되는 창(저장 단추 없음, 바깥을 눌러도 닫힘)
   const f = $('#dlgForm');
-  f.innerHTML = html + `<div class="row" style="justify-content:flex-end"><button type="button" class="btn" value="cancel" data-close>닫기</button><button class="btn main" value="ok">저장</button></div>`;
-  const h = f.querySelector('h3'); if (h) h.id = 'dlgTitle';
-  f.onsubmit = (e) => { e.preventDefault(); if (onSubmit(new FormData(f), f) !== false) dlg.close(); };
+  f.innerHTML = html + `<div class="row dlg-foot"><button type="button" class="btn" value="cancel" data-close>닫기</button>${onSubmit ? '<button class="btn main" value="ok">저장</button>' : ''}</div>`;
+  const h = f.querySelector('h3'); if (h) { h.id = 'dlgTitle'; h.tabIndex = -1; }
+  f.onclick = f.onchange = null;
+  f.onsubmit = (e) => { e.preventDefault(); if (!onSubmit || onSubmit(new FormData(f), f) !== false) dlg.close(); };
   f.querySelector('[data-close]').onclick = () => dlg.close();
-  dlg.showModal();
+  dlg.onclick = onSubmit ? null : (e) => { if (e.target === dlg) dlg.close(); };
+  dlg.showModal(); dlg.scrollTop = 0;
+  if (h) h.focus({ preventScroll: true }); // 열자마자 폰 자판이 올라와 창을 가리지 않게
+}
+const kindPick = (now, name = '종류') => `<fieldset class="kinds"><legend>종류</legend>${KINDS.map((k) => `<label class="chip"><input class="sr" type="radio" name="${name}" value="${k.id}" ${k.id === now ? 'checked' : ''} required>${k.emo} ${kindLabel(k.id)}</label>`).join('')}</fieldset>`;
+// 이름으로 종류 짐작(사람이 고르기 전까지만 씀)
+function guessKind(name) {
+  const hit = [['마사지', /마사지|스파|massage|\bspa\b|reflexology/i], ['카페', /카페|커피|디저트|베이커리|coffee|caf[eé]|bakery|dessert/i], ['맛집', /식당|맛집|레스토랑|국수|해산물|restaurant|seafood|food|kitchen|grill|noodle/i], ['쇼핑', /쇼핑|마트|시장|몰$|\bmall\b|market|\bmart\b|plaza/i], ['볼거리', /해변|비치|섬|공원|사원|박물관|전망|beach|island|park|temple|mosque|museum|sunset/i]].find(([, re]) => re.test(name));
+  return hit ? hit[0] : '';
+}
+function newPlace(o) {
+  return { id: uid('my-'), 종류: '맛집', 이름: '', 한줄: '', 대략위치: '', 운영: '', 예약: '확인 필요', 예약완료: false, 가격대: '', 주의: '', 출처: [], 골라둠: true, 담은이: TripSync.by(), ...o };
+}
+
+/* ---------- 일정에 넣기·옮기기·빼기 ---------- */
+const ro = (w) => { const j = (w.charCodeAt(w.length - 1) - 0xac00) % 28; return w + (j > 0 && j !== 8 ? '으로' : '로'); }; // 점심으로·오후로
+const slotAt = (d, s) => (S.days[d] && S.days[d].slots && S.days[d].slots[s]) || null;
+const spotsOf = (id) => tripDates(S.trip).flatMap((d) => SLOTS.filter((s) => slotAt(d, s).places.includes(id)).map((s) => [d, s]));
+function putIn(id, d, s, i) { const sl = slotAt(d, s); if (!sl || !placeById(id) || sl.places.includes(id)) return false; sl.places.splice(i ?? sl.places.length, 0, id); return true; }
+function takeOut(id, d, s) { const sl = slotAt(d, s), i = sl ? sl.places.indexOf(id) : -1; if (i >= 0) sl.places.splice(i, 1); return i; }
+// from이 있으면(일정에서 누름) 옮기기, 없으면(장소 카드에서 누름) 넣기·빼기
+function whereSheet(id, from) {
+  const p = placeById(id); if (!p) return;
+  const used = new Set(spotsOf(id).map((x) => x.join('|')));
+  const here = from && from.join('|'), list = from ? slotAt(...from).places : [], at = list.indexOf(id);
+  openDialog(`<h3>${kindOf(p.종류).emo} ${esc(p.이름)}</h3>
+    <p class="hint">${from ? `지금 ${md(from[0])} ${from[1]}에 있어요. <b>옮길 칸을 누르세요.</b>` : '<b>넣을 칸을 누르세요.</b> 색이 있는 칸을 누르면 일정에서 빠져요.'}</p>
+    <div class="when">${tripDates(S.trip).map((d) => `<div class="when-day"><b>${md(d)} <small>${dow(d)}</small></b><div class="when-slots">${SLOTS.map((s) => `<button type="button" data-to="${d}|${s}" aria-pressed="${used.has(d + '|' + s)}" ${here === d + '|' + s ? 'disabled' : ''} aria-label="${md(d)} ${s}">${s}</button>`).join('')}</div></div>`).join('')}</div>
+    <div class="row">${from && list.length > 1 ? `<button type="button" class="btn small" data-shift="-1" ${at === 0 ? 'disabled' : ''}>◀ 앞으로</button><button type="button" class="btn small" data-shift="1" ${at === list.length - 1 ? 'disabled' : ''}>뒤로 ▶</button>` : ''}
+      ${from ? '<button type="button" class="btn small danger" data-out>일정에서 빼기</button><button type="button" class="btn small" data-card>장소 카드 보기</button>' : ''}
+      <a class="btn small" href="${esc(mapLink(p))}" target="_blank" rel="noopener noreferrer">🗺 지도</a></div>`);
+  $('#dlgForm').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const done = (msg, undo) => { dlg.close(); save(); render(); toast(msg, undo && (() => { undo(); save(); render(); })); };
+    if (b.dataset.to) {
+      const [d, s] = b.dataset.to.split('|'), name = `${md(d)} ${s}`;
+      if (!from && used.has(b.dataset.to)) { const i = takeOut(id, d, s); return done(`${name}에서 뺐어요`, () => putIn(id, d, s, i)); }
+      const i = from ? takeOut(id, ...from) : -1, added = putIn(id, d, s);
+      return done(from ? `${ro(name)} 옮겼어요` : `${name}에 넣었어요`, () => { if (added) takeOut(id, d, s); if (i >= 0) putIn(id, ...from, i); });
+    }
+    if ('out' in b.dataset) { const i = takeOut(id, ...from); return done('일정에서 뺐어요', () => putIn(id, ...from, i)); }
+    if (b.dataset.shift) { const i = takeOut(id, ...from); putIn(id, ...from, Math.max(0, i + Number(b.dataset.shift))); return done('순서를 바꿨어요'); }
+    if ('card' in b.dataset) { dlg.close(); showPlace(id); }
+  };
+}
+function kindSheet(id) {
+  const p = placeById(id); if (!p) return;
+  openDialog(`<h3>${esc(p.이름)}</h3><p class="hint">누르면 바로 바뀌어요.</p>${kindPick(p.종류)}`);
+  $('#dlgForm').onchange = (e) => {
+    const now = placeById(id), was = now && now.종류; $('#dlgForm').onchange = null; dlg.close();
+    if (!now || e.target.name !== '종류') return;
+    now.종류 = e.target.value; if (filter !== '전체' && filter !== '골라둠') filter = now.종류; // 다른 종류로 옮기면 그쪽을 따라감
+    save(); showPlace(id, true); toast(`${ro(kindLabel(now.종류))} 옮겼어요`, () => { const x = placeById(id); if (x) { x.종류 = was; save(); render(); } });
+  };
 }
 function editSlot(date, slot) {
-  const sl = S.days[date].slots[slot];
-  const sorted = [...S.places].sort((a, b) => (b.골라둠 ? 1 : 0) - (a.골라둠 ? 1 : 0) || KINDS.findIndex((k) => k.id === a.종류) - KINDS.findIndex((k) => k.id === b.종류));
+  const was = clone(slotAt(date, slot)), inIt = (p) => was.places.includes(p.id);
+  const sorted = [...S.places].sort((a, b) => inIt(b) - inIt(a) || !!b.골라둠 - !!a.골라둠 || KINDS.findIndex((k) => k.id === a.종류) - KINDS.findIndex((k) => k.id === b.종류));
+  const kinds = KINDS.filter((k) => S.places.some((p) => p.종류 === k.id));
   openDialog(`<h3>${md(date)} ${slot}</h3>
-    <label class="field">메모 (대략 계획)<textarea name="memo" maxlength="300">${esc(sl.memo)}</textarea></label>
-    <div class="field"><span>장소 넣기 <span class="hint">⭐ 골라 둔 곳이 위에 있어요</span></span><div class="pick">${sorted.map((p) =>
-      `<label><input type="checkbox" name="pl" value="${esc(p.id)}" ${sl.places.includes(p.id) ? 'checked' : ''}> ${p.골라둠 ? '⭐' : ''}${kindOf(p.종류).emo} ${esc(p.이름)}</label>`).join('') || '<p class="hint">장소 탭에서 먼저 장소를 더해 주세요.</p>'}</div></div>`,
-  (fd) => { sl.memo = String(fd.get('memo') || '').trim(); sl.places = fd.getAll('pl').map(String); save(); render(); toast(`${md(date)} ${slot} 저장했어요`); });
+    <label class="field">메모 (대략 계획)<textarea name="memo" maxlength="300" rows="2">${esc(was.memo)}</textarea></label>
+    <div class="field"><b>장소 넣기</b>${sorted.length ? `
+      <div class="filters pick-filter"><button type="button" class="chip" data-pf="" aria-pressed="true">전체</button>${kinds.map((k) => `<button type="button" class="chip" data-pf="${k.id}" aria-pressed="false">${k.emo} ${kindLabel(k.id)}</button>`).join('')}</div>
+      <div class="pick">${sorted.map((p) => `<label data-k="${esc(p.종류)}"><input type="checkbox" name="pl" value="${esc(p.id)}" ${inIt(p) ? 'checked' : ''}> ${p.골라둠 ? '⭐' : ''}${kindOf(p.종류).emo} ${esc(p.이름)}</label>`).join('')}</div>` : ''}</div>
+    <label class="field">목록에 없으면 이름만 적기<input name="nn" maxlength="60" placeholder="예: 바닷가 해산물 식당" autocomplete="off"></label>
+    <div id="nk" hidden>${kindPick('맛집', 'nk')}</div>`,
+  (fd) => {
+    const sl = slotAt(date, slot); if (!sl) { toast('그 날짜가 일정에서 빠졌어요'); return; }
+    const picked = new Set(fd.getAll('pl').map(String)), 이름 = String(fd.get('nn') || '').trim();
+    if (이름) {
+      let p = S.places.find((x) => nameKey(x.이름) === nameKey(이름)); // 이미 있는 이름이면 그 장소를 씀
+      if (!p) { p = newPlace({ 이름, 종류: String(fd.get('nk') || '맛집') }); S.places.push(p); }
+      picked.add(p.id);
+    }
+    sl.memo = String(fd.get('memo') || '').trim();
+    const stay = sl.places.filter((x) => picked.has(x)); // 정해 둔 순서는 그대로, 새 것은 뒤에
+    sl.places = [...stay, ...[...picked].filter((x) => !stay.includes(x))];
+    save(); render(); toast(`${md(date)} ${slot} 저장했어요`);
+  });
+  const f = $('#dlgForm');
+  f.onclick = (e) => {
+    const b = e.target.closest('[data-pf]'); if (!b) return;
+    f.querySelectorAll('[data-pf]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+    f.querySelectorAll('.pick label').forEach((l) => { l.hidden = !!b.dataset.pf && l.dataset.k !== b.dataset.pf; });
+    if (b.dataset.pf && !touched) f.elements.nk.value = b.dataset.pf;
+  };
+  let touched = false;
+  $('#nk').onchange = () => { touched = true; };
+  f.elements.nn.oninput = (e) => { const nk = $('#nk'), was = nk.hidden; nk.hidden = !e.target.value.trim(); if (was && !nk.hidden) nk.scrollIntoView({ block: 'end' }); const g = guessKind(e.target.value); if (g && !touched) f.elements.nk.value = g; };
 }
 function addFromMap(pre = {}) { // pre: 공유 목록에서 고른 곳 {link, 이름, 위치}
-  openDialog(`<h3>🗺 지도에서 담기</h3>
+  const first = KINDS.some((x) => x.id === filter) ? filter : '';
+  openDialog(`<h3>＋ 가고 싶은 곳 담기</h3>
     ${TripSync.on() ? '' : '<p class="hint">아직 이 기기에만 저장돼요. ⚙️에서 비밀번호로 연결하면 담은 곳이 같이 올라가 둘이 봐요.</p>'}
-    <label class="field">구글 맵스 링크<textarea name="link" required maxlength="2000" placeholder="구글 맵스 → 공유 → 링크 복사 → 여기에 붙여넣기">${esc(pre.link || '')}</textarea></label>
-    <label class="field">이름<input name="이름" value="${esc(pre.이름 || '')}" required maxlength="60"></label>
-    <label class="field">종류<select name="종류">${KINDS.map((k) => `<option value="${k.id}" ${(KINDS.some((x) => x.id === filter) ? filter : '맛집') === k.id ? 'selected' : ''}>${k.emo} ${kindLabel(k.id)}</option>`).join('')}</select></label>
+    <div class="field"><label for="addLink">구글 맵스 링크 <span class="hint">없으면 비워도 돼요</span></label><textarea id="addLink" name="link" rows="2" maxlength="2000" placeholder="구글 맵스 → 공유 → 링크 복사">${esc(pre.link || '')}</textarea>
+      ${navigator.clipboard && navigator.clipboard.readText ? '<button type="button" class="btn small" data-paste style="justify-self:start">📋 복사한 링크 붙여넣기</button>' : ''}</div>
+    <label class="field">이름<input name="이름" value="${esc(pre.이름 || '')}" required maxlength="60" autocomplete="off"></label>
+    ${kindPick(guessKind(pre.이름 || '') || first || '맛집')}
     <label class="field">한 줄 <span class="hint">왜 가고 싶은지(빈칸 가능)</span><input name="한줄" maxlength="60"></label>
     <p class="form-err" id="mapErr" role="alert"></p>`,
   (fd) => {
     const { url } = readShared(fd.get('link'));
     const 이름 = String(fd.get('이름') || '').trim();
-    const err = (m) => { $('#mapErr').textContent = m; return false; };
-    if (!url) return err('구글 맵스 링크를 못 찾았어요. 구글 맵스에서 공유 → 링크 복사로 다시 붙여넣어 주세요.');
+    const err = (m) => { const e = $('#mapErr'); e.textContent = m; e.scrollIntoView({ block: 'center' }); return false; };
+    if (String(fd.get('link') || '').trim() && !url) return err('구글 맵스 링크를 못 찾았어요. 링크 칸을 비우거나, 구글 맵스에서 공유 → 링크 복사로 다시 붙여넣어 주세요.');
     if (!이름) return err('이름을 적어 주세요.');
-    const same = S.places.find((x) => mapUrl(x.지도) === url);
+    const same = url && S.places.find((x) => mapUrl(x.지도) === url);
     if (same) return err(`이미 담은 곳이에요: ${same.이름}`);
     if (S.places.some((x) => nameKey(x.이름) === nameKey(이름))) return err('같은 이름이 이미 있어요. 다른 지점이면 이름에 지점을 붙여 주세요.');
-    const p = { id: uid('my-'), 종류: String(fd.get('종류')), 이름, 한줄: String(fd.get('한줄') || '').trim(), 대략위치: String(pre.위치 || '').slice(0, 60), 운영: '', 예약: '확인 필요', 예약완료: false, 가격대: '', 주의: '', 출처: [], 골라둠: true, 지도: url, 담은이: TripSync.by() };
-    S.places.push(p); save(); showPlace(p.id); toast(`«${이름}» 담았어요`);
+    const p = newPlace({ 종류: String(fd.get('종류')), 이름, 한줄: String(fd.get('한줄') || '').trim(), 대략위치: String(pre.위치 || '').slice(0, 60), ...(url ? { 지도: url } : {}) });
+    S.places.push(p); save(); showPlace(p.id); toast(`«${이름}» 담았어요`, () => whereSheet(p.id), '📅 일정에 넣기');
   });
-  const link = $('#dlgForm [name="link"]'), name = $('#dlgForm [name="이름"]');
-  let auto = '';
-  link.addEventListener('input', () => { // 이름 칸을 직접 고쳤으면 건드리지 않음
+  const f = $('#dlgForm'), link = f.elements.link, name = f.elements.이름;
+  let auto = '', touched = false;
+  const guess = () => { const g = guessKind(name.value); if (g && !touched) f.elements.종류.value = g; };
+  const read = () => { // 이름 칸을 직접 고쳤으면 건드리지 않음
     $('#mapErr').textContent = '';
     if (name.value && name.value !== auto) return;
-    name.value = auto = readShared(link.value).name;
-  });
+    name.value = auto = readShared(link.value).name; guess();
+  };
+  link.addEventListener('input', read);
+  name.addEventListener('input', guess);
+  f.querySelector('.kinds').addEventListener('change', () => { touched = true; });
+  f.onclick = async (e) => {
+    if (!e.target.closest('[data-paste]')) return;
+    try { link.value = (await navigator.clipboard.readText()).trim(); read(); if (!name.value) name.focus(); } catch { $('#mapErr').textContent = '붙여넣기가 막혀 있어요. 링크 칸을 길게 눌러 붙여넣어 주세요.'; }
+  };
 }
-function showPlace(id) {
-  tab = 'places'; filter = '전체'; render();
+function showPlace(id, stay) { // stay: 보던 종류 그대로
+  tab = 'places'; if (!stay) filter = '전체'; render();
   const el = document.getElementById('p-' + id);
   if (el) { el.classList.add('show'); el.scrollIntoView({ block: 'center' }); }
 }
 function editPlace(id) {
-  const p = id ? placeById(id) : { id: uid('my-'), 종류: filter in { 전체: 1, 골라둠: 1 } ? '맛집' : filter, 이름: '', 한줄: '', 대략위치: '', 운영: '', 예약: '확인 필요', 예약완료: false, 가격대: '', 주의: '', 출처: [], 골라둠: true };
+  let p = placeById(id); if (!p) return;
   const src = [...(p.출처 || []), {}, {}].slice(0, Math.max(3, (p.출처 || []).length + 1));
-  openDialog(`<h3>${id ? '장소 고치기' : '장소 더하기'}</h3>
-    <label class="field">종류<select name="종류">${KINDS.map((k) => `<option value="${k.id}" ${p.종류 === k.id ? 'selected' : ''}>${k.emo} ${kindLabel(k.id)}</option>`).join('')}</select></label>
+  openDialog(`<h3>장소 고치기</h3>
+    ${kindPick(p.종류)}
     <label class="field">이름<input name="이름" value="${esc(p.이름)}" required maxlength="60"></label>
     <label class="field">한 줄<input name="한줄" value="${esc(p.한줄)}" maxlength="60"></label>
-    <label class="field">어디<input name="대략위치" value="${esc(p.대략위치)}" maxlength="60"></label>
     <label class="field">구글 맵스 링크<input name="지도" value="${esc(p.지도 || '')}" maxlength="2000" placeholder="공유 → 링크 복사한 것 붙여넣기"></label>
     <p class="form-err" id="mapErr" role="alert"></p>
-    <div class="row"><label class="field" style="flex:1">운영 시간<input name="운영" value="${esc(p.운영)}" maxlength="60"></label><label class="field" style="flex:1">가격대<input name="가격대" value="${esc(p.가격대)}" maxlength="40"></label></div>
     <label class="field">예약<select name="예약">${['필요', '권장', '불필요', '확인 필요'].map((v) => `<option ${p.예약 === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <details class="more"><summary>더 적기 (위치·시간·가격·주의·출처)</summary>
+    <label class="field">어디<input name="대략위치" value="${esc(p.대략위치)}" maxlength="60"></label>
+    <div class="row"><label class="field" style="flex:1">운영 시간<input name="운영" value="${esc(p.운영)}" maxlength="60"></label><label class="field" style="flex:1">가격대<input name="가격대" value="${esc(p.가격대)}" maxlength="40"></label></div>
     <label class="field">주의<input name="주의" value="${esc(p.주의)}" maxlength="80"></label>
     <div class="field"><span>출처 <span class="hint">광고·협찬 글은 빼고, 서로 다른 곳 2곳 이상</span></span>${src.map((s, i) =>
-      `<div class="row"><input name="sn${i}" value="${esc(s.이름 || '')}" placeholder="어디(블로그·구글 리뷰)" style="flex:1;min-width:120px" aria-label="출처 ${i + 1} 이름"><input name="su${i}" value="${esc(s.주소 || '')}" placeholder="https://" style="flex:2;min-width:160px" aria-label="출처 ${i + 1} 주소" inputmode="url"></div>`).join('')}</div>
-    ${id ? `<button type="button" class="btn danger" id="delPlace">이 장소 지우기</button>` : ''}`,
+      `<div class="row"><input name="sn${i}" value="${esc(s.이름 || '')}" placeholder="어디(블로그·구글 리뷰)" style="flex:1;min-width:120px" aria-label="출처 ${i + 1} 이름"><input name="su${i}" value="${esc(s.주소 || '')}" placeholder="https://" style="flex:2;min-width:160px" aria-label="출처 ${i + 1} 주소" inputmode="url"></div>`).join('')}</div></details>
+    <button type="button" class="btn danger small" id="delPlace" style="justify-self:start">이 장소 지우기</button>`,
   (fd) => {
+    p = placeById(id); if (!p) { toast('그새 지워진 장소예요'); return; }
     const 지도 = String(fd.get('지도') || '').trim(); const url = readShared(지도).url;
     if (지도 && !url) { const m = $('#mapErr'); m.textContent = '구글 맵스 링크가 아니에요. 비우거나 다시 붙여넣어 주세요.'; m.scrollIntoView({ block: 'center' }); return false; }
     if (url) p.지도 = url; else delete p.지도;
-    if (!id) p.담은이 = TripSync.by();
     for (const k of ['종류', '이름', '한줄', '대략위치', '운영', '가격대', '예약', '주의']) p[k] = String(fd.get(k) || '').trim();
     const old = p.출처 || [];
     p.출처 = src.map((_, i) => {
@@ -591,11 +720,9 @@ function editPlace(id) {
     }).filter(Boolean);
     const sig = (list) => JSON.stringify(list.map((s) => [s.이름, s.주소]));
     if (sig(old) !== sig(p.출처)) delete p.검증; // 출처를 바꿨을 때만 조사 판단을 버리고 개수로 다시 판단
-    if (!id) S.places.push(p);
-    save(); render(); toast(id ? '고쳤어요' : '장소를 더했어요');
+    save(); render(); toast('고쳤어요');
   });
-  const del = $('#delPlace');
-  if (del) del.onclick = () => { dlg.close(); removePlace(p.id); };
+  $('#delPlace').onclick = () => { dlg.close(); removePlace(id); };
 }
 function removePlace(id) {
   const p = placeById(id);
@@ -642,9 +769,9 @@ async function importWish(file) {
 
 /* ---------- 알림 ---------- */
 let toastTimer;
-function toast(msg, undo) {
+function toast(msg, undo, label = '되돌리기') {
   const t = $('#toast');
-  t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button">되돌리기</button>' : ''}`;
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button type="button">${label}</button>` : ''}`;
   if (undo) t.querySelector('button').onclick = () => { t.classList.remove('show'); undo(); };
   t.classList.add('show');
   clearTimeout(toastTimer);
@@ -666,16 +793,40 @@ addEventListener('scroll', () => {
   $('.cover-img').style.transform = `translateY(${y * 0.3}px)`;
 }, { passive: true });
 
+/* ---------- 새 판 받기 ---------- */
+// 폰이 옛 화면 파일을 10분쯤 기억하므로, ↻는 파일을 새로 받은 뒤에 다시 연다
+const APP_SRC = $('script[src*="app.js"]').src;
+async function hardReload() {
+  if (!navigator.onLine) return toast('인터넷이 끊겨 있어요. 연결되면 다시 눌러 주세요');
+  $('#refresh').classList.add('spin');
+  const files = [location.pathname, ...[...document.querySelectorAll('script[src], link[rel="stylesheet"]')].map((e) => e.src || e.href)];
+  await Promise.race([Promise.allSettled(files.map((u) => fetch(u, { cache: 'reload' }))), new Promise((r) => setTimeout(r, 4000))]);
+  location.reload();
+}
+let running = '', checkedNew = 0;
+async function checkNew() {
+  if (Date.now() - checkedNew < 600000 || !navigator.onLine) return;
+  checkedNew = Date.now();
+  try {
+    const get = async (cache) => { const r = await fetch(APP_SRC, { cache }); if (!r.ok) throw new Error(); return r.text(); };
+    running = running || await get('force-cache'); // 지금 돌고 있는 파일
+    $('#newVer').hidden = (await get('no-store')) === running;
+  } catch { /* 다음에 다시 */ }
+}
+
 /* ---------- 이벤트 ---------- */
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button, [data-goto]');
   if (!t) return;
   if (t.dataset.tab) { tab = t.dataset.tab; render(); scrollTo({ top: 0 }); $('#main').focus({ preventScroll: true }); if (tab === 'shop') { refreshWish(); fillWishForm(); } return; }
-  if (t.id === 'refresh') { location.reload(); return; }
+  if (t.id === 'refresh' || t.id === 'newVer') { hardReload(); return; }
+  if (t.id === 'syncDot' || 'connect' in t.dataset) { tab = 'set'; render(); const el = $('#syncForm') || $('#syncMsg'); el.scrollIntoView({ block: 'center' }); const pw = $('#syncForm [name="pw"]'); if (pw) pw.focus({ preventScroll: true }); return; }
+  if (t.dataset.where) { const [id, d, s] = t.dataset.where.split('|'); whereSheet(id, d ? [d, s] : null); return; }
+  if (t.dataset.kind) { kindSheet(t.dataset.kind); return; }
   if (t.dataset.pick) { const inp = document.getElementById(t.dataset.pick); inp.value = ''; inp.click(); return; }
   if (t.dataset.slot) { const [d, s] = t.dataset.slot.split('|'); editSlot(d, s); return; }
   if (t.dataset.goto) { showPlace(t.dataset.goto); return; }
-  if (t.dataset.filter) { filter = t.dataset.filter; render(); return; }
+  if (t.dataset.filter) { setFilter(t.dataset.filter); return; }
   if (t.dataset.star) { const p = placeById(t.dataset.star); p.골라둠 = !p.골라둠; save(); render(); return; }
   if (t.dataset.edit) { editPlace(t.dataset.edit); return; }
   if (t.dataset.mapitem) { MapList.select(t.dataset.mapitem); render(); const b = document.querySelector('.map-items [aria-pressed="true"]'); if (b) b.focus({ preventScroll: true }); return; }
@@ -686,7 +837,6 @@ document.addEventListener('click', (e) => {
     if (x) addFromMap({ link: MapList.linkOf(x), 이름: x.이름, 위치: x.주소 }); return;
   }
   if (t.id === 'addMap') { addFromMap(); return; }
-  if (t.id === 'addPlace') { editPlace(null); return; }
   if (t.dataset.deltodo) {
     const at = S.todos.findIndex((x) => x.id === t.dataset.deltodo); const item = S.todos[at];
     S.todos = S.todos.filter((x) => x.id !== t.dataset.deltodo); save(); render();
@@ -722,7 +872,7 @@ document.addEventListener('change', (e) => {
 document.addEventListener('submit', (e) => {
   if (e.target.id === 'todoForm') {
     e.preventDefault(); const v = new FormData(e.target).get('t').trim();
-    if (v) { S.todos.push({ id: uid('t'), text: v, done: false }); save(); render(); }
+    if (v) { S.todos.push({ id: uid('t'), text: v, done: false }); e.target.reset(); save(); render(); }
   }
   if (e.target.id === 'syncForm') {
     e.preventDefault(); const fd = new FormData(e.target);
@@ -748,8 +898,13 @@ document.addEventListener('submit', (e) => {
   }
 });
 
+// 미뤄 둔 다시 그리기: 글 쓰던 칸에서 나오거나 창을 닫으면
+document.addEventListener('focusout', () => setTimeout(() => { if (waiting) renderSoon(); }, 400));
+dlg.addEventListener('close', () => setTimeout(() => { if (waiting) renderSoon(); }, 0));
+
 S = load();
 render();
 startSync();
 refreshWish();
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshWish(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshWish(); checkNew(); } });
+setTimeout(checkNew, 4000);
