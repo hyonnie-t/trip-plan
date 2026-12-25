@@ -129,9 +129,17 @@ details.src a { overflow-wrap: anywhere; }
 .panel { background: var(--paper-2); border: 2px solid var(--line); border-radius: var(--radius); padding: var(--space-3); box-shadow: var(--shadow); margin-bottom: var(--space-3); }
 .wish-list { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: var(--space-1); }
 .wish-list li { display: flex; gap: var(--space-2); padding: var(--space-1) 0; border-bottom: 1px dashed var(--line); }
-.wish-list li.bought { color: var(--muted); text-decoration: line-through; }
-.wish-list li { flex-direction: column; gap: 0; word-break: keep-all; overflow-wrap: anywhere; }
-.wish-list li > a { color: var(--sea); overflow-wrap: anywhere; }
+.wish-list li.bought .wish-name { color: var(--muted); text-decoration: line-through; }
+.wish-list li { align-items: center; word-break: keep-all; overflow-wrap: anywhere; }
+.wish-name { flex: 1; min-width: 0; }
+.wish-name small { display: block; }
+.wish-buy { flex: 0 0 40px; height: 40px; display: grid; place-items: center; cursor: pointer; }
+.wish-buy input { width: 24px; height: 24px; accent-color: var(--sea); }
+.wish-list .btn { flex: 0 0 auto; }
+#wishDel { justify-self: start; }
+#dlgForm .row > .field { min-width: 0; }
+#dlgForm .row > .field input { width: 100%; min-width: 0; }
+.wish-name a { color: var(--sea); overflow-wrap: anywhere; }
 .wish-list small { color: var(--muted); }
 .wish-tools { margin-top: var(--space-4); }
 .wish-tools summary { cursor: pointer; font-weight: 700; min-height: 40px; display: flex; align-items: center; }
@@ -166,9 +174,9 @@ label.field textarea { min-height: 80px; resize: vertical; }
 .pick input { width: 20px; height: 20px; accent-color: var(--sea); }
 
 /* 알림 */
-.toast { position: fixed; left: 50%; bottom: max(var(--space-4), env(safe-area-inset-bottom)); transform: translate(-50%, 120px); background: var(--ink); color: #fff; padding: var(--space-2) var(--space-3); border-radius: 999px; display: flex; gap: var(--space-2); align-items: center; transition: transform .3s var(--bounce); z-index: 20; max-width: calc(100vw - 32px); }
+.toast { position: fixed; left: 50%; bottom: max(var(--space-4), env(safe-area-inset-bottom)); transform: translate(-50%, 120px); background: var(--ink); color: #fff; padding: var(--space-2) var(--space-3); border-radius: 999px; display: flex; gap: var(--space-2); align-items: center; transition: transform .3s var(--bounce); z-index: 20; max-width: calc(100vw - 32px);  width: max-content; max-width: calc(100vw - 32px); }
 .toast.show { transform: translate(-50%, 0); }
-.toast button { background: var(--sun); color: var(--ink); border: 0; border-radius: 999px; height: 32px; padding: 0 var(--space-2); font-weight: 700; cursor: pointer; }
+.toast button { background: var(--sun); color: var(--ink); border: 0; border-radius: 999px; height: 32px; padding: 0 var(--space-2); font-weight: 700; cursor: pointer;  flex: 0 0 auto; white-space: nowrap; }
 
 /* 등장: 스크롤하면 한 장씩 */
 .reveal { opacity: 0; transform: translateY(12px); }
